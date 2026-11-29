@@ -1,0 +1,149 @@
+{
+  "words": {
+    "oven": [
+      "horno",
+      "oven"
+    ],
+    "stove": [
+      "estufa",
+      "fogones",
+      "hornillas",
+      "quemadores",
+      "stove",
+      "burners"
+    ],
+    "cooktop": [
+      "placa",
+      "vitroceramica",
+      "vitro",
+      "cooktop"
+    ],
+    "range hood": [
+      "campana",
+      "extractor",
+      "range hood",
+      "hood"
+    ],
+    "refrigerator": [
+      "nevera",
+      "refrigerador",
+      "refrigeradora",
+      "refri",
+      "heladera",
+      "fridge",
+      "refrigerator"
+    ],
+    "freezer": [
+      "congelador",
+      "freezer"
+    ],
+    "microwave": [
+      "microondas",
+      "microwave"
+    ],
+    "dishwasher": [
+      "lavavajillas",
+      "lavaplatos",
+      "dishwasher"
+    ],
+    "toaster oven": [
+      "horno tostador",
+      "toaster oven"
+    ],
+    "air fryer": [
+      "freidora",
+      "air fryer"
+    ],
+    "sink": [
+      "fregadero",
+      "lavamanos",
+      "lavabo",
+      "tarja",
+      "sink"
+    ],
+    "backsplash": [
+      "salpicadero",
+      "backsplash"
+    ],
+    "countertop": [
+      "encimera",
+      "mesada",
+      "meson",
+      "tope",
+      "countertop",
+      "counters",
+      "counter"
+    ],
+    "cabinet": [
+      "gabinetes",
+      "gabinete",
+      "alacena",
+      "cabinets",
+      "cabinet"
+    ],
+    "toilet": [
+      "inodoro",
+      "poceta",
+      "excusado",
+      "wc",
+      "toilet"
+    ],
+    "shower": [
+      "ducha",
+      "regadera",
+      "shower"
+    ],
+    "bathtub": [
+      "banera",
+      "tina",
+      "bathtub",
+      "tub"
+    ],
+    "shower door": [
+      "mampara",
+      "shower door"
+    ],
+    "mirror": [
+      "espejo",
+      "mirror"
+    ],
+    "window": [
+      "ventanas",
+      "ventana",
+      "windows",
+      "window"
+    ],
+    "bed": [
+      "cama",
+      "bed"
+    ],
+    "sofa": [
+      "sofa",
+      "mueble",
+      "couch"
+    ],
+    "baseboard": [
+      "zocalos",
+      "rodapies",
+      "baseboards",
+      "baseboard"
+    ],
+    "ceiling fan": [
+      "ventilador",
+      "ceiling fan"
+    ],
+    "washing machine": [
+      "lavadora",
+      "washing machine",
+      "washer"
+    ],
+    "dryer": [
+      "secadora",
+      "dryer"
+    ]
+  },
+  "sameAs": {
+    "fridge": "refrigerator",
+    "couch": "sofa"
+  }
+}

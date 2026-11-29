@@ -22,7 +22,14 @@ function duration(minutes: number): string {
   return m ? `${h} h ${m} min` : `${h} h`;
 }
 
-export function CrewPlanView({ plan }: { plan: CrewPlan }) {
+/**
+ * `showTimes={false}` where the person reading it is about to be timed: the
+ * pilot measures how long the job really takes, and a predicted "12 min"
+ * beside each step is a target people work to — the same reason the job
+ * timer never shows a room's prediction. The order, the products and the
+ * warnings are what the plan is for, and they stay.
+ */
+export function CrewPlanView({ plan, showTimes = true }: { plan: CrewPlan; showTimes?: boolean }) {
   if (plan.steps.length === 0) return null;
 
   return (
@@ -31,11 +38,13 @@ export function CrewPlanView({ plan }: { plan: CrewPlan }) {
         <p className="flex items-center gap-1.5 text-sm font-semibold">
           <ListChecks className="h-4 w-4 text-brand-600" /> Plan del trabajo
         </p>
-        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-          {duration(plan.handsOnMinutes)} con las manos
-          {plan.overlappedMinutes > 0 &&
-            ` · los productos trabajan ${duration(plan.overlappedMinutes)} mientras haces otra cosa`}
-        </p>
+        {showTimes && (
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            {duration(plan.handsOnMinutes)} con las manos
+            {plan.overlappedMinutes > 0 &&
+              ` · los productos trabajan ${duration(plan.overlappedMinutes)} mientras haces otra cosa`}
+          </p>
+        )}
         {/* What the customer asked to be cleaned with, before the first step:
             it decides which bottles come out of the van at all. */}
         {plan.notes?.map((note) => (
@@ -50,8 +59,8 @@ export function CrewPlanView({ plan }: { plan: CrewPlan }) {
           // Said plainly rather than absorbed: a wait the crew knows about is
           // one they can fill, or avoid by spraying before unloading the van.
           <p className="mt-2 rounded-xl bg-amber-50 p-2.5 text-xs text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
-            Vas a esperar unos {plan.idleMinutes} min a que actúe un producto. Si puedes, rocía antes de
-            descargar todo.
+            {showTimes ? `Vas a esperar unos ${plan.idleMinutes} min` : 'Vas a tener que esperar'} a que actúe un
+            producto. Si puedes, rocía antes de descargar todo.
           </p>
         )}
       </div>
@@ -73,9 +82,11 @@ export function CrewPlanView({ plan }: { plan: CrewPlan }) {
                 )}
                 {step.kind === 'pretreat' ? 'Rocía' : 'Limpia'} · {step.room}
               </span>
-              <span className="shrink-0 text-xs tabular-nums text-slate-500 dark:text-slate-400">
-                {clock(step.startsAt)} · {duration(step.minutes)}
-              </span>
+              {showTimes && (
+                <span className="shrink-0 text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                  {clock(step.startsAt)} · {duration(step.minutes)}
+                </span>
+              )}
             </div>
 
             <ul className="mt-1.5 space-y-1">

@@ -1,5 +1,6 @@
 import { prisma, isDbConfigured } from '../db';
 import { SOIL_DIMENSIONS, type PropertyAnalysis, type SoilDimension } from './types';
+import { pairRooms, type LabelingRecord } from './labeling';
 
 /**
  * Training data capture and model-error reporting.
@@ -44,6 +45,10 @@ export interface TrainingSampleInput extends OperatorContext {
    */
   onSiteMinutes?: number;
   notes?: string;
+  /** The stored analysis `predicted` was read from, on the server. */
+  analysisId?: string;
+  /** How the label was made. Absent on samples corrected with the model's numbers on screen. */
+  labeling?: LabelingRecord;
 }
 
 export interface TrainingSampleRecord {
@@ -60,10 +65,16 @@ export interface TrainingSampleRecord {
   hoursWorkedToday: number | null;
   crewSize: number;
   qualityScore: number | null;
+  /** True when the person rated the rooms before seeing the model. */
+  blind: boolean;
   createdAt: string;
 }
 
-const memorySamples: (TrainingSampleRecord & { predicted: PropertyAnalysis; corrected: PropertyAnalysis })[] = [];
+const memorySamples: (TrainingSampleRecord & {
+  predicted: PropertyAnalysis;
+  corrected: PropertyAnalysis;
+  labeling?: LabelingRecord;
+})[] = [];
 
 /**
  * Average absolute soil-score change the human made, across every matched
@@ -73,10 +84,9 @@ const memorySamples: (TrainingSampleRecord & { predicted: PropertyAnalysis; corr
 export function correctionMagnitude(predicted: PropertyAnalysis, corrected: PropertyAnalysis): number {
   let total = 0;
   let count = 0;
-  const rooms = Math.min(predicted.rooms.length, corrected.rooms.length);
-  for (let i = 0; i < rooms; i++) {
+  for (const { model, person } of pairRooms(predicted.rooms, corrected.rooms)) {
     for (const dim of SOIL_DIMENSIONS) {
-      total += Math.abs((predicted.rooms[i].soil[dim] ?? 0) - (corrected.rooms[i].soil[dim] ?? 0));
+      total += Math.abs((model.soil[dim] ?? 0) - (person.soil[dim] ?? 0));
       count += 1;
     }
   }
@@ -99,11 +109,12 @@ export async function saveTrainingSample(input: TrainingSampleInput): Promise<st
     hoursWorkedToday: input.hoursWorkedToday ?? null,
     crewSize: input.crewSize ?? 1,
     qualityScore: input.qualityScore ?? null,
+    blind: input.labeling?.modelShownFirst === false,
     createdAt: new Date().toISOString(),
   };
 
   if (!isDbConfigured || !prisma) {
-    memorySamples.unshift({ ...record, predicted: input.predicted, corrected: input.corrected });
+    memorySamples.unshift({ ...record, predicted: input.predicted, corrected: input.corrected, labeling: input.labeling });
     return record.id;
   }
 
@@ -131,6 +142,8 @@ export async function saveTrainingSample(input: TrainingSampleInput): Promise<st
       afterAnalysis: input.afterAnalysis as unknown as object | undefined,
       qualityScore: input.qualityScore,
       notes: input.notes,
+      analysisId: input.analysisId,
+      labeling: input.labeling as unknown as object | undefined,
     },
   });
   return row.id;
@@ -305,6 +318,14 @@ export function areaAnalysis(
 
 export interface TrainingReport {
   samples: number;
+  /** What the predictions were compared against: door to door when recorded, else task time. */
+  timeBasis: 'door-to-door' | 'task';
+  /** Samples behind the time figures. */
+  timeSamples: number;
+  /** Samples rated before seeing the model, and how often the model landed on the same APPA level. */
+  blind: { samples: number; exactPct: number; withinOnePct: number };
+  /** Whether `dimensions` comes from blind labels only, or from every correction. */
+  dimensionsFrom: 'blind' | 'all';
   /** Signed minutes error: positive means the model over-estimates time. */
   timeBias: number;
   timeMeanAbsError: number;
@@ -323,15 +344,23 @@ export interface TrainingReport {
 }
 
 export async function getTrainingReport(): Promise<TrainingReport> {
-  let rows: { predicted: PropertyAnalysis; corrected: PropertyAnalysis; record: TrainingSampleRecord }[];
+  let rows: {
+    predicted: PropertyAnalysis;
+    corrected: PropertyAnalysis;
+    labeling?: LabelingRecord;
+    record: TrainingSampleRecord;
+  }[];
 
   if (!isDbConfigured || !prisma) {
-    rows = memorySamples.slice(0, 300).map((s) => ({ predicted: s.predicted, corrected: s.corrected, record: s }));
+    rows = memorySamples
+      .slice(0, 300)
+      .map((s) => ({ predicted: s.predicted, corrected: s.corrected, labeling: s.labeling, record: s }));
   } else {
     const found = await prisma.trainingSample.findMany({ take: 300, orderBy: { createdAt: 'desc' } });
     rows = found.map((r) => ({
       predicted: r.predicted as unknown as PropertyAnalysis,
       corrected: r.corrected as unknown as PropertyAnalysis,
+      labeling: (r.labeling ?? undefined) as unknown as LabelingRecord | undefined,
       record: {
         id: r.id,
         capturedBy: r.capturedBy,
@@ -346,20 +375,27 @@ export async function getTrainingReport(): Promise<TrainingReport> {
         hoursWorkedToday: r.hoursWorkedToday,
         crewSize: r.crewSize,
         qualityScore: r.qualityScore,
+        blind: (r.labeling as { modelShownFirst?: unknown } | null)?.modelShownFirst === false,
         createdAt: r.createdAt.toISOString(),
       },
     }));
   }
 
+  // Corrections made with the model's numbers on screen agree with it more
+  // than the room deserves. Once there is any blind label, the per-dimension
+  // errors come from blind labels alone; until then from everything, and the
+  // page says so.
+  const blindRows = rows.filter((r) => r.record.blind);
+  const labelRows = blindRows.length > 0 ? blindRows : rows;
+
   const totals: Record<SoilDimension, { signed: number; abs: number; n: number }> = Object.fromEntries(
     SOIL_DIMENSIONS.map((d) => [d, { signed: 0, abs: 0, n: 0 }]),
   ) as Record<SoilDimension, { signed: number; abs: number; n: number }>;
 
-  for (const { predicted, corrected } of rows) {
-    const roomCount = Math.min(predicted.rooms.length, corrected.rooms.length);
-    for (let i = 0; i < roomCount; i++) {
+  for (const { predicted, corrected } of labelRows) {
+    for (const { model, person } of pairRooms(predicted.rooms, corrected.rooms)) {
       for (const dim of SOIL_DIMENSIONS) {
-        const delta = (predicted.rooms[i].soil[dim] ?? 0) - (corrected.rooms[i].soil[dim] ?? 0);
+        const delta = (model.soil[dim] ?? 0) - (person.soil[dim] ?? 0);
         totals[dim].signed += delta;
         totals[dim].abs += Math.abs(delta);
         totals[dim].n += 1;
@@ -367,20 +403,44 @@ export async function getTrainingReport(): Promise<TrainingReport> {
     }
   }
 
-  const withTime = rows.filter((r) => r.record.actualMinutes > 0);
+  // The estimate predicts billable time, door to door. Task minutes run
+  // 20-40% under that, so comparing the two makes every job look
+  // overestimated — the comparison that nearly halved the time constants.
+  // Door to door wherever it was recorded; task time only when nothing else
+  // exists, and the page names which one it is.
+  const doorToDoor = rows.filter((r) => (r.record.onSiteMinutes ?? 0) > 0);
+  const timeBasis: 'door-to-door' | 'task' = doorToDoor.length > 0 ? 'door-to-door' : 'task';
+  const withTime = timeBasis === 'door-to-door' ? doorToDoor : rows.filter((r) => r.record.actualMinutes > 0);
+  const actualOf = (r: (typeof rows)[number]) =>
+    timeBasis === 'door-to-door' ? (r.record.onSiteMinutes as number) : r.record.actualMinutes;
   const timeBias = withTime.length
-    ? withTime.reduce((s, r) => s + (r.record.predictedMinutes - r.record.actualMinutes), 0) / withTime.length
+    ? withTime.reduce((s, r) => s + (r.record.predictedMinutes - actualOf(r)), 0) / withTime.length
     : 0;
   const timeAbs = withTime.length
-    ? withTime.reduce((s, r) => s + Math.abs(r.record.predictedMinutes - r.record.actualMinutes), 0) / withTime.length
+    ? withTime.reduce((s, r) => s + Math.abs(r.record.predictedMinutes - actualOf(r)), 0) / withTime.length
     : 0;
   const withQuality = rows.filter((r) => typeof r.record.qualityScore === 'number');
-  const close = withTime.filter(
-    (r) => Math.abs(r.record.predictedMinutes - r.record.actualMinutes) / r.record.actualMinutes <= 0.2,
-  ).length;
+  const close = withTime.filter((r) => Math.abs(r.record.predictedMinutes - actualOf(r)) / actualOf(r) <= 0.2).length;
+
+  const blindAgreement = blindRows.reduce(
+    (acc, r) => {
+      const a = r.labeling?.agreement;
+      if (!a) return acc;
+      return { rated: acc.rated + a.rated, exact: acc.exact + a.exact, withinOne: acc.withinOne + a.withinOne };
+    },
+    { rated: 0, exact: 0, withinOne: 0 },
+  );
 
   return {
     samples: rows.length,
+    timeBasis,
+    timeSamples: withTime.length,
+    blind: {
+      samples: blindRows.length,
+      exactPct: blindAgreement.rated ? Math.round((blindAgreement.exact / blindAgreement.rated) * 100) : 0,
+      withinOnePct: blindAgreement.rated ? Math.round((blindAgreement.withinOne / blindAgreement.rated) * 100) : 0,
+    },
+    dimensionsFrom: blindRows.length > 0 ? 'blind' : 'all',
     timeBias: Math.round(timeBias),
     timeMeanAbsError: Math.round(timeAbs),
     within20Pct: withTime.length ? Math.round((close / withTime.length) * 100) : 0,

@@ -100,7 +100,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
   }
 
   const analyzer = getAnalyzer();
-  const { rooms, warnings } = await analyzer.analyze({ frames, captions, focus: parsed.data.focus, serviceSlug });
+  const { rooms, warnings, provenance } = await analyzer.analyze({ frames, captions, focus: parsed.data.focus, serviceSlug });
 
   const analysis = buildAnalysis(rooms, {
     serviceSlug,
@@ -110,7 +110,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
     supplyCostMultiplier: tenant.pricing.supplyCostMultiplier,
     depthChoices: parsed.data.depthChoices,
     products: parsed.data.products,
+    provenance,
   });
+  // Logged, never returned: this answers the customer's browser.
+  console.log(`[q] quote tenant=${tenant.id} rooms=${analysis.rooms.length} engine=${provenance?.engineVersion ?? '-'}`);
 
   if (analysis.rooms.length === 0) {
     return NextResponse.json(

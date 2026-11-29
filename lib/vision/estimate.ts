@@ -1,6 +1,7 @@
 import {
   ROOM_LABELS,
   EMPTY_SOIL,
+  type AnalysisProvenance,
   type PropertyAnalysis,
   type RawRoomObservation,
   type RoomAnalysis,
@@ -197,6 +198,12 @@ export interface EstimateOptions {
    * sent a crew told to spray chlorine.
    */
   products?: ProductPreference;
+  /**
+   * What produced the observations, from the analyzer. Carried, never
+   * computed here: hashing needs node:crypto and this file is also bundled
+   * for the browser.
+   */
+  provenance?: AnalysisProvenance;
 }
 
 export function buildAnalysis(
@@ -209,6 +216,7 @@ export function buildAnalysis(
     supplyCostMultiplier,
     depthChoices,
     products,
+    provenance,
   }: EstimateOptions,
 ): PropertyAnalysis {
   const labels = labelRooms(observations);
@@ -312,6 +320,9 @@ export function buildAnalysis(
     source,
     warnings: allWarnings,
     ...(depthChoices && Object.keys(depthChoices).length ? { depthChoices } : {}),
+    // Only alongside provenance: an analysis built from hand-made rooms (a
+    // test, a recalculation) has no model output to keep.
+    ...(provenance ? { provenance, observations: observations.map((o) => structuredClone(o)) } : {}),
   };
 }
 

@@ -357,6 +357,23 @@ Una tabla en vez de una por tipo: una sola línea de tiempo por grabación, y
 añadir un tipo nuevo ("¿usó guantes?") no exige migrar el esquema. A gran
 escala se particiona por mes (§9).
 
+**El set de oro** (`docs/ANOTACION.md`, `pipeline/klaudy_pipeline/annotation.py`)
+usa esta misma tabla:
+
+- `annotation-video` genera un MP4 con el reloj de la grabación impreso:
+  junta los segmentos, toca cada solape de 300 ms una sola vez y rellena los
+  huecos de negro. Lo que el anotador copia de la esquina es el `offsetMs` de
+  la base de datos, sin conversión. Queda en
+  `derived/<grabación>/annotation/<versión>/` y cada uno se anota en
+  `DataAccessLog`.
+- `import-annotations` convierte una hoja (CSV) en filas `kind: task`,
+  `source: human`. Cada hoja importada es un **lote** (`attributes.batch`).
+  Una hoja corregida es un lote nuevo, el anterior se queda y la evaluación
+  lee el último de cada persona. Una hoja con errores no importa nada.
+- `evaluate` compara el sistema (marcas de voz y sensor del pecho) contra cada
+  persona, y a las personas entre sí, que es el techo. El informe va a
+  `derived/evaluations/<versión>/`.
+
 ---
 
 ## 8. Versionado de datasets

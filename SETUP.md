@@ -269,6 +269,13 @@ Opcional en **Replit → Secrets**:
 1. Entra a **[platform.openai.com](https://platform.openai.com)** → crea cuenta → **Billing** → añade $5–10 de crédito.
 2. **API Keys → Create new secret key** → copia (`sk-…`).
 3. En **Replit → Secrets**: `OPENAI_API_KEY` = `sk-…` → vuelve a publicar.
+4. **Fija el modelo.** Después de la primera cotización real, abre
+   **/admin/vision → «Qué modelo respondió»**. La primera fila dice qué modelo
+   contestó de verdad, con fecha (por ejemplo `gpt-4o-2024-08-06`). Copia ese
+   nombre en Secrets como `OPENAI_VISION_MODEL` y vuelve a publicar.
+   `gpt-4o` a secas es un nombre que OpenAI puede cambiar de modelo sin
+   avisar, y entonces el mismo cuarto empieza a dar otro precio. El panel te
+   avisa mientras no esté fijado.
 
 ✅ **Resultado:**
 - La **cotización por cámara** pasa de demostración a inspección real: la IA
@@ -424,6 +431,47 @@ Otras órdenes, para cuando hagan falta:
 
 ✅ **Resultado:** después de un trabajo con manos libres, a los ~10 minutos
 la grabación tiene sus fotogramas y su revisión hechas.
+
+---
+
+## Paso 14 — Comprobar que la IA mide (antes de enseñar cifras) · ~30 min + anotar
+
+Sirve para saber si los números de la IA son una **medición** o solo una
+demostración. Son cuatro cosas, y ninguna necesita Secrets nuevos.
+
+1. **Base de datos al día.** Hay columnas nuevas (cómo se calificó cada
+   muestra del piloto). En la pestaña **Shell**: `npm run db:push`.
+2. **Cada precio guarda con qué se hizo.** No hay que hacer nada: el modelo
+   que contestó, la versión del prompt, los ajustes y las tablas de tiempo se
+   guardan solos con cada análisis. Lo ves en **/admin/vision**. Fija el
+   modelo como dice el Paso 9.
+3. **Piloto a ciegas.** En **/pilot**, el limpiador califica cada cuarto del 1
+   al 5 **antes** de ver lo que dijo la IA, y después la comparación. Lo que
+   marcó a ciegas es la etiqueta y ya no se cambia. Tampoco se enseña la
+   predicción de tiempo antes de escribir lo que tardó de verdad.
+4. **¿Da la IA la misma respuesta dos veces?** Para guardar las fotos que vio
+   la IA, en Secrets: `VISION_ARCHIVE_MODE` = `full`. Solo se guardan con la
+   casilla de consentimiento del cliente marcada en el piloto. Después de un
+   recorrido de piloto, en **Shell**:
+   ```bash
+   npx tsx scripts/vision-retest.ts --analysis <id del análisis> --runs 5
+   ```
+   Manda las mismas fotos 5 veces, con detalle alto y más pequeñas (unas 20
+   llamadas, centavos), y dice en español si la respuesta es estable y si la
+   resolución importa. `--dry-run` dice lo que haría sin gastar nada.
+5. **El set de oro (la prueba de la estufa).** Personas anotan videos reales
+   y el pipeline compara: la guía completa está en `docs/ANOTACION.md`.
+   ```bash
+   cd pipeline
+   python -m klaudy_pipeline annotation-video <grabación> --from 10:00 --to 25:00 --out estufa.mp4
+   python -m klaudy_pipeline import-annotations hoja-ana.csv --annotator ana
+   python -m klaudy_pipeline evaluate
+   ```
+
+✅ **Resultado:** una frase por cosa medida, del tipo «el sistema encontró el
+95% de las tareas; el 82% con inicio y fin a ±2 s», y la lista de lo que
+todavía no mide. Esa frase es la que se enseña a un inversor o a un CTO, no la
+demostración.
 
 ---
 

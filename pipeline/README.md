@@ -18,7 +18,16 @@ python -m klaudy_pipeline ingest-zip FILE.zip   # un video que se quedó en el t
 python -m klaudy_pipeline delete-recording REC_ID --reason "…"
 python -m klaudy_pipeline purge --older-than-days N [--apply]
 python -m klaudy_pipeline withdraw-consent WORKER_ID
+# El set de oro (docs/ANOTACION.md):
+python -m klaudy_pipeline annotation-video REC_ID [--from 10:00 --to 25:00] [--out estufa.mp4]
+python -m klaudy_pipeline import-annotations HOJA.csv [--annotator ana]
+python -m klaudy_pipeline evaluate [REC_ID ...]
 ```
+
+`klaudy_pipeline/object_words.json` es una copia de las palabras de
+`lib/workers/objects.ts` ("estufa", "poceta"), para leer las hojas con las
+mismas palabras que el cronómetro por voz. `tests/objects-mirror.test.ts`
+comprueba que coinciden y dice cómo regenerarla.
 
 Necesita Python 3.10+, `ffmpeg`/`ffprobe`, y las mismas variables que la app
 (`DATABASE_URL`, `STORAGE_S3_*`). Sin bucket, `PIPELINE_LOCAL_STORAGE` apunta a

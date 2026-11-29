@@ -43,7 +43,7 @@ export const OBJECT_WORDS: Record<string, string[]> = {
 };
 
 /** "fridge" and "refrigerator" are one appliance: the key a timer uses. */
-const SAME_AS: Record<string, string> = { fridge: 'refrigerator', couch: 'sofa' };
+export const SAME_AS: Record<string, string> = { fridge: 'refrigerator', couch: 'sofa' };
 
 export function canonicalObject(key: string): string {
   return SAME_AS[key] ?? key;

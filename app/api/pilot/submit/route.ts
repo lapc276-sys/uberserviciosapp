@@ -6,6 +6,9 @@ import { SESSION_COOKIE, verifySessionToken } from '@/lib/auth';
 import { saveTrainingSample } from '@/lib/vision/training';
 import { assessQuality } from '@/lib/vision/quality';
 import { services } from '@/lib/config/services';
+import { getVisionAnalysis } from '@/lib/data';
+import { SOIL_DIMENSIONS, type PropertyAnalysis } from '@/lib/vision/types';
+import { LABEL_PROTOCOL, applyBlindLabel, type CompleteLevels, type LabelingRecord } from '@/lib/vision/labeling';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
@@ -20,6 +23,11 @@ const analysisSchema = z.object({
   source: z.string(),
   warnings: z.array(z.string()).max(20),
 });
+
+const level = z.number().int().min(1).max(5);
+const levelsSchema = z.object(
+  Object.fromEntries(SOIL_DIMENSIONS.map((d) => [d, level])) as Record<(typeof SOIL_DIMENSIONS)[number], typeof level>,
+);
 
 const schema = z.object({
   serviceSlug: z.string().refine((s) => services.some((x) => x.slug === s), 'Unknown service'),
@@ -38,6 +46,25 @@ const schema = z.object({
   crewSize: z.coerce.number().int().min(1).max(10).optional(),
   startHour: z.coerce.number().int().min(0).max(23).optional(),
   notes: z.string().max(1000).optional(),
+  /**
+   * Door to door. Was sent by the form and silently dropped here, because
+   * the schema did not list it — and it is the one number the time
+   * constants are waiting for.
+   */
+  onSiteMinutes: z.coerce.number().int().min(1).max(1440).optional(),
+  /** The stored analyses to read `predicted` and the after-scan from, on the server. */
+  analysisId: z.string().max(64).optional(),
+  afterAnalysisId: z.string().max(64).optional(),
+  /** The blind rating, when the screen used it. See lib/vision/labeling.ts. */
+  labeling: z
+    .object({
+      protocol: z.literal(LABEL_PROTOCOL),
+      levels: z.array(levelsSchema).max(40),
+      startedAt: z.string().datetime(),
+      revealedAt: z.string().datetime(),
+      byVoice: z.number().int().min(0).max(10_000),
+    })
+    .optional(),
 });
 
 /**
@@ -69,11 +96,36 @@ export async function POST(req: Request) {
 
   const data = parsed.data;
 
+  // The prediction a label is judged against is the one the engine stored —
+  // with the model, prompt and raw scores behind it — not whatever the phone
+  // sends back. The phone's copy is the fallback for an analysis this server
+  // no longer has (an instance restarted without a database).
+  const stored = data.analysisId ? await getVisionAnalysis(data.analysisId) : null;
+  const predicted = (stored?.analysis ?? data.predicted) as PropertyAnalysis;
+  const storedAfter = data.afterAnalysisId ? await getVisionAnalysis(data.afterAnalysisId) : null;
+  const afterAnalysis = (storedAfter?.analysis ?? data.afterAnalysis) as PropertyAnalysis | undefined;
+  let corrected = data.corrected as unknown as PropertyAnalysis;
+
+  // The label is the levels; the scores are derived from them here, the same
+  // way the screen derived them, and the agreement from the stored prediction.
+  let labeling: LabelingRecord | undefined;
+  if (data.labeling) {
+    const applied = applyBlindLabel(predicted, corrected, {
+      levels: data.labeling.levels as CompleteLevels[],
+      startedAt: data.labeling.startedAt,
+      revealedAt: data.labeling.revealedAt,
+      byVoice: data.labeling.byVoice,
+    });
+    if ('error' in applied) return NextResponse.json({ error: applied.error }, { status: 422 });
+    corrected = applied.corrected;
+    labeling = applied.labeling;
+  }
+
   // Quality is derived server-side from the corrected before-state and the
   // after-walkthrough, so the score can't be inflated by the client.
   let quality: ReturnType<typeof assessQuality> | null = null;
-  if (data.afterAnalysis) {
-    quality = assessQuality(data.corrected as never, data.afterAnalysis as never);
+  if (afterAnalysis) {
+    quality = assessQuality(corrected as never, afterAnalysis as never);
   }
 
   const id = await saveTrainingSample({
@@ -84,17 +136,20 @@ export async function POST(req: Request) {
     consentName: data.consentName,
     consentTraining: data.consentTraining,
     frameCount: data.frameCount,
-    predicted: data.predicted as never,
-    corrected: data.corrected as never,
-    afterAnalysis: data.afterAnalysis as never,
+    predicted,
+    corrected,
+    afterAnalysis,
     qualityScore: quality?.score,
     actualMinutes: data.actualMinutes,
+    onSiteMinutes: data.onSiteMinutes,
     jobSequence: data.jobSequence,
     hoursWorkedToday: data.hoursWorkedToday,
     crewSize: data.crewSize,
     startHour: data.startHour,
     notes: data.notes,
+    analysisId: stored ? stored.id : undefined,
+    labeling,
   });
 
-  return NextResponse.json({ ok: true, id, quality });
+  return NextResponse.json({ ok: true, id, quality, agreement: labeling?.agreement ?? null });
 }

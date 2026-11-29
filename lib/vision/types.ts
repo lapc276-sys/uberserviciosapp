@@ -161,6 +161,13 @@ export interface RoomAnalysis {
    */
   areaSqft?: number;
   notes?: string;
+  /**
+   * On a person's corrected analysis only: which of the model's rooms this
+   * one is (its index in the prediction), or null for a room the person
+   * added. Without it, removing one phantom room shifted every later room
+   * and paired the person's bathroom with the model's kitchen.
+   */
+  aiIndex?: number | null;
 }
 
 export interface PropertyAnalysis {
@@ -189,6 +196,57 @@ export interface PropertyAnalysis {
    * sold ("el horno por dentro") and so which ones to time apart.
    */
   depthChoices?: Record<string, 'surface' | 'deep'>;
+  /**
+   * What the analyzer reported, before the estimator touched it — one entry
+   * per room, in the same order as `rooms`.
+   *
+   * `rooms[i].soil` is not what the model said: household signals raise its
+   * floors (a dog bowl lifts hair to 40). Comparing the model with a human
+   * needs the model's own numbers, and re-pricing an old job with new
+   * constants starts here. The raw layer, kept beside the conclusion.
+   */
+  observations?: RawRoomObservation[];
+  /** Which model, prompt, settings and tables produced this. See provenance.ts. */
+  provenance?: AnalysisProvenance;
+}
+
+/**
+ * Exactly what produced an analysis — see lib/vision/provenance.ts.
+ *
+ * Field names follow the data lake's ModelVersion row (provider, model,
+ * version, promptVersion, configHash), so a quote and an annotation made by
+ * the same model can be matched without a translation table.
+ */
+export interface AnalysisProvenance {
+  analyzer: 'vision-llm' | 'heuristic';
+  /** "openai" for the hosted model; absent for the stand-in. */
+  provider?: string;
+  /** What was asked for: OPENAI_VISION_MODEL, or the default. */
+  model?: string;
+  /** What the provider says answered — the dated snapshot behind an alias. */
+  version?: string;
+  /** The provider's serving-stack id. Changes under a pinned snapshot too. */
+  systemFingerprint?: string;
+  /** Hash of the words the model was given: system prompt and instruction templates. */
+  promptVersion?: string;
+  /** The request settings that change an answer. */
+  config?: Record<string, string | number>;
+  configHash?: string;
+  /** Hash of the tables the minutes come from. */
+  estimateVersion: string;
+  /** One id over everything above that changes the answer for the same photos. */
+  engineVersion: string;
+  /** The commit the server was built from, when known. */
+  build?: string;
+  /** What was sent: frames, how many captioned, and the range of their long edge. */
+  frames: { count: number; captioned: number; longEdgePx?: [number, number] };
+  /** Tokens billed, for cost per quote. */
+  usage?: { input?: number; output?: number };
+  latencyMs?: number;
+  /** The provider's id for the request, for a support ticket. */
+  requestId?: string;
+  /** When the model was asked. */
+  at: string;
 }
 
 /** What a vision model is asked to return, before the estimator runs. */
@@ -225,6 +283,22 @@ export interface AnalyzerInput {
   /** What the customer asked us to look at. Context, never instruction. */
   focus?: string;
   serviceSlug: string;
+  /**
+   * For the repetition and resolution tests only (scripts/vision-retest.ts).
+   * No route passes these: production runs at the defaults, and a request
+   * that could pick its own model could pick an expensive one.
+   */
+  detail?: 'low' | 'high';
+  model?: string;
+}
+
+export interface AnalyzerResult {
+  rooms: RawRoomObservation[];
+  warnings: string[];
+  /** Spaces whose frames showed no home at all — a car, a street. */
+  notAHome?: number;
+  /** What answered, with which words and settings. */
+  provenance?: AnalysisProvenance;
 }
 
 /**
@@ -233,12 +307,7 @@ export interface AnalyzerInput {
  */
 export interface VisionAnalyzer {
   readonly name: PropertyAnalysis['source'];
-  analyze(input: AnalyzerInput): Promise<{
-    rooms: RawRoomObservation[];
-    warnings: string[];
-    /** Spaces whose frames showed no home at all — a car, a street. */
-    notAHome?: number;
-  }>;
+  analyze(input: AnalyzerInput): Promise<AnalyzerResult>;
 }
 
 export const EMPTY_SOIL: SoilScores = {
