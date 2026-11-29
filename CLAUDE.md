@@ -202,6 +202,12 @@ enteros, **con su nombre** en pantalla. Cocina, baños y armario son
 `keepWhole`: nunca se recortan. El tope subió de 24 a 36 fotos
 (`MAX_GUIDED_FRAMES` y `MAX_FRAMES` del servidor van juntos; hay un test).
 
+Desde el 29 nov el recorrido es **abierto** (sección siguiente): no hay lista
+previa que recortar. `openSpace` aplica el mismo orden de sacrificio cuarto a
+cuarto, y cuando ya no cabe nada el selector lo **dice** ("Ya no me caben más
+tomas…") en vez de filmar algo que el precio no vería. `buildPlan` sigue para
+expandir una selección conocida; los tests lo usan para revisar cada plantilla.
+
 ### El recorrido es un video que primero mira y después guía
 
 Decisión del dueño (29 nov 2026), después de probarlo en su casa. El recorrido
@@ -217,14 +223,28 @@ la cámara.
 - **El video no se guarda.** Sirve para el precio y nada más: al análisis
   llegan los mismos fotogramas de siempre. `VISION_ARCHIVE_MODE` sigue con sus
   tres puertas.
-- **La persona elige por dónde empieza** y a qué cuarto va después
-  (`pendingSpaces`, `moveSpaceNext`). Puede tocarlo o decirlo
-  (`spaceFromSpeech`). Si en 12 s no ha elegido, se sigue por el primero: el
-  recorrido no puede quedarse parado esperando un toque. Al preguntar, el bot
-  **nunca nombra cuartos**, para no elegir uno al oírse a sí mismo. Hay test.
-  Por eso el comentario del cuarto que se deja ("El baño se ve muy bien") no
-  va pegado a "¿A qué espacio vamos ahora?": si se oyera tarde, elegiría el
-  segundo baño. Ese comentario abre la instrucción del cuarto siguiente.
+- **Empieza saludando** (segunda ronda del dueño, el mismo día): "¡Hola!
+  ¿Cómo te llamas?", luego "Hola, Ana. Empezamos cuando quieras. ¿Por qué
+  parte de la casa quieres empezar?". El nombre se dice o se escribe, y se
+  puede no darlo. Va a la empresa (WhatsApp, formulario del lead) y **nunca**
+  al modelo ni al precio. `parseName` rechaza su propia pregunta oída de
+  vuelta ("cómo te llamas" son tres palabras, y tres palabras son un nombre
+  perfecto). El piloto no saluda (`greet={false}`): quien filma es del equipo.
+- **Nadie hace la lista de la casa antes de filmarla.** Después de cada
+  espacio: "Terminamos aquí. ¿A dónde vamos ahora?", hasta que la persona dice
+  o toca **«Ya es todo»**. Se elige cualquier tipo de espacio las veces que haga
+  falta: el segundo baño es "Baño 2" (`nextSpaceKey`). Por voz,
+  `templateFromSpeech`; para terminar, `wantsToFinishWalk`, que **no** incluye
+  "terminamos" porque el bot lo dice tras cada cuarto. Nada se elige solo si no
+  contestan: no hay "primer espacio pendiente" al que caer, y adivinar en qué
+  cuarto está alguien filmaría el equivocado. En la revisión, **«Falta un
+  espacio — grabarlo ahora»** reabre la cámara en el selector sin perder nada.
+- Al preguntar, el bot **nunca nombra cuartos ni dice "ya es todo"**, para no
+  añadir uno ni terminar al oírse a sí mismo. Hay test. Por eso el comentario
+  del cuarto que se deja ("El baño se ve muy bien") no va pegado a "¿A dónde
+  vamos ahora?": si se oyera tarde, añadiría otro baño. Ese comentario abre la
+  instrucción del cuarto siguiente, o se dice al terminar. Y `SAY_CHAT.done` ya
+  no es "Ya está todo, gracias": es como la gente termina el recorrido.
 - **Primero mira, después guía.** El paneo de cada cuarto va a la mirada
   rápida: una llamada por cuarto, nunca una por paso, con hasta 6 fotogramas
   en el orden del barrido. El modelo dice en qué fotograma está cada cosa.
@@ -234,10 +254,21 @@ la cámara.
   aparecieron en el barrido (izquierda → derecha). Detrás van las cosas que el
   modelo no supo situar, y el suelo siempre al final. Ir de izquierda al
   centro y otra vez a la izquierda es lo que el dueño llamó "una locura".
-- **El presupuesto de fotos no cambia.** Cada cuarto recibe su parte del plan
-  (`allowance`). Mirar puede gastar menos, nunca más. Si vio más cosas de las
-  que caben, se quedan las de más peso (`priority`). El tope de 36 sigue en
-  pie.
+- **El tope de 36 sigue, repartido sobre la marcha** (`openSpace`). Sin
+  lista, nadie sabe cuántos cuartos vienen. Así que cada espacio recibe su parte
+  al añadirse: cocina y baños, todo lo que quepa (las tomas opcionales se van
+  primero); un dormitorio o una sala, el juego completo solo si después quedan
+  `OPEN_RESERVE_FRAMES` (9) libres; si no, paneo + una de cerca; si no, solo
+  paneo. Con 6 de reserva, un piso de 2 hab, 2 baños, sala y comedor se quedaba
+  sin comedor. 2 tomas quedan siempre para "¿Me salté algo?"
+  (`POINTING_RESERVE_FRAMES`), y ese botón desaparece al llegar a 36: la 37
+  tumba la cotización entera. Mirar puede gastar menos de lo asignado
+  (`allowance`), nunca más. Si vio más cosas de las que caben, se quedan las de
+  más peso (`priority`).
+- **Cada foto se codifica con el mismo techo** (`TOTAL_BUDGET_CHARS / 36`).
+  Antes se dividía por las fotos del plan, pero un recorrido abierto no tiene
+  plan cuando dispara la primera, y una pasada "después" más nítida que su
+  "antes" compararía calidad de imagen, no suciedad.
 - **Si la mirada falla, guion fijo.** El cuarto sigue con los pasos de
   `buildPlan` si no hay respuesta en 12 s, si falta la clave (modo
   demostración) o si no reconoce nada que guiar. El armario va siempre en su
@@ -247,10 +278,19 @@ la cámara.
   "listo". Para saltar se dice "saltar". Por eso ninguna frase del bot puede
   llevar "listo" ni "siguiente": dice "Ya puedes cerrarlos.", no "Listo,
   puedes cerrarlos.".
-- El contador de pasos cambia después de mirar (de "1 de 14" a "2 de 13").
-  Es el plan nuevo, no un fallo.
+- El contador cuenta **dentro del espacio** ("Baño · 2 de 4"): un recorrido
+  abierto no tiene total. Cambia después de mirar ("1 de 5" → "2 de 4"): es el
+  plan nuevo del cuarto, no un fallo.
 - Las preguntas siguen haciéndose al salir del cuarto, y solo sobre lo que se
   vio.
+- **La charla del final empieza por la casa:** niños, mascotas y cada cuánto
+  se limpia (pedido del dueño), y luego productos, día y aspiradora. Van a la
+  empresa en `notes`, como el resto de la charla, y **no tocan el precio**: la
+  suciedad se cobra por lo que vio la cámara (el pelo del perro incluido), y
+  cobrar por quién vive ahí es cobrar con datos personales (ver *Algorithmic
+  Pricing Disclosure Act* arriba). La pantalla lo dice: "Nada de esto cambia el
+  precio". Un "sí" a secas a "¿tienes mascotas?" no es respuesta (no dice
+  cuáles), y "niños" a secas tampoco (lo dice la pregunta).
 - El botón de la cámara va **arriba**. En la portada es «Precio más exacto con
   la cámara», y en el formulario es el primer botón, antes de las
   habitaciones. El dueño lo buscaba debajo de los botones de tamaño.
@@ -344,9 +384,10 @@ opiniones sobre quien vive ahí.
 
 ### La charla del final no toca el precio
 
-Día, productos y aspiradora (`lib/capture/conversation.ts`). Va a la empresa
-en `notes` (WhatsApp, formulario del lead), **no** en `focus`, que es lo que
-lee el modelo para saber dónde mirar.
+Niños, mascotas, cada cuánto se limpia, productos, día y aspiradora
+(`lib/capture/conversation.ts`). Va a la empresa en `notes` (WhatsApp,
+formulario del lead), **no** en `focus`, que es lo que lee el modelo para saber
+dónde mirar. El nombre del saludo tampoco va al modelo: va aparte, a la reserva.
 
 La única respuesta que cambia algo es "ecológicos", y cambia el **plan**, no
 el precio: el limpiahornos y el quitamoho con cloro se **sustituyen** (no se
@@ -671,9 +712,14 @@ perderse por el camino como les pasaba en la página de las otras empresas.
 `room-check.spec.ts` comprueba que un cuarto que no estaba (un coche, una
 oficina) se puede quitar y entonces no llega al precio, que se puede repetir,
 y que lo que el cliente señala llega al análisis.
-`adaptive.spec.ts` comprueba que la persona elige por dónde empezar, que un
-cuarto se guía solo por lo que se vio y en el orden del barrido, que la cámara
-cabe en la pantalla sin hacer scroll y que el botón de la cámara está arriba.
+`adaptive.spec.ts` comprueba el saludo y el recorrido abierto: que la persona
+elige por dónde empezar y a dónde ir después hasta «Ya es todo» (también por
+voz, con un reconocedor falso), que un segundo baño es "Baño 2", que un espacio
+olvidado se añade desde la revisión, que un cuarto se guía solo por lo que se
+vio y en el orden del barrido, que la cámara cabe en la pantalla sin hacer
+scroll y que el botón de la cámara está arriba. Los specs recorren la casa con
+`tests/helpers/walk.ts`: si cambia el texto de un botón del recorrido, se
+cambia ahí una vez.
 El resto de specs
 corren con el navegador en `es-US` (`playwright.config.ts`): leen palabras en
 español de la pantalla, y el recorrido ahora habla el idioma del teléfono.

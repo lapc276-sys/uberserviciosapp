@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { startWalk, walkSpaces } from './helpers/walk';
 
 /**
  * "Ya vi el microondas" — said in a car.
@@ -43,28 +44,16 @@ const PRICED = {
   },
 };
 
-async function openWalk(page: Page, remove: string[]) {
+/** The home page's camera, to the first "¿por qué parte empezamos?". */
+async function openWalk(page: Page) {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: /Usa la cámara|Use your camera/ }).click();
-  await expect(page.getByText('¿Qué espacios vamos a ver?')).toBeVisible();
-  for (const label of remove) await page.getByRole('button', { name: `Quitar ${label}` }).click();
-  await page.getByRole('button', { name: /Empezar el recorrido/ }).click();
+  await expect(page.getByText('Recorrido en video')).toBeVisible();
+  await startWalk(page);
 }
 
-/** Presses "Siguiente" until `until` shows up, taking the first room whenever the chooser asks. */
-async function shootUntil(page: Page, until: ReturnType<Page['getByText']>, what: string) {
-  const deadline = Date.now() + 200_000;
-  while (!(await until.isVisible().catch(() => false))) {
-    if (Date.now() > deadline) throw new Error(`${what} never appeared`);
-    const choose = page.getByTestId('choose-space').getByRole('button').first();
-    if (await choose.isVisible().catch(() => false)) await choose.click({ timeout: 5000 }).catch(() => {});
-    const shoot = page.getByRole('button', { name: /^Siguiente|Usar esta toma/ });
-    if (await shoot.isVisible().catch(() => false)) await shoot.click({ timeout: 5000 }).catch(() => {});
-    await page.waitForTimeout(300);
-  }
-}
-
-async function finishWalk(page: Page) {
+/** From the review to a price: no chat answers, a deep clean. */
+async function finishQuote(page: Page) {
   await page.getByRole('button', { name: /^Continuar/ }).click();
   await expect(page.getByText('Ya casi está')).toBeVisible();
   await page.getByRole('button', { name: /^Seguir/ }).click();
@@ -75,21 +64,22 @@ test('a kitchen that is not there is dropped, and never reaches the price', asyn
   test.setTimeout(240_000);
   await stubScout(page, (body) => (body.roomType === 'kitchen' ? { ...SILENT, mismatch: { saw: 'none' } } : SILENT));
   const payload = await stubAnalyze(page, PRICED);
-  await openWalk(page, ['Sala']);
+  await openWalk(page);
 
-  // Leaving the kitchen: the card says what it looked like, instead of
-  // questions about a microwave.
+  // The kitchen's first look: the card says what it looked like, instead of
+  // guiding somebody around a microwave.
   const card = page.getByTestId('room-mismatch');
-  await shootUntil(page, card, 'the mismatch card');
+  await walkSpaces(page, ['Cocina'], { until: card });
   await expect(card).toContainText('Esto parece estar fuera de una casa');
   await expect(card).toContainText('Buscaba la cocina');
   await card.getByRole('button', { name: 'Quitar cocina' }).click();
 
-  // On to the bathroom, and to the end.
-  await shootUntil(page, page.getByText('¿Está todo?'), 'the review');
+  // Asked where to go instead: the bathroom, and then that is all.
+  await expect(page.getByTestId('choose-space')).toBeVisible();
+  await walkSpaces(page, ['Baño']);
   // Dropped means gone: no kitchen photos, and no kitchen listed as skipped.
   await expect(page.getByText(/Te saltaste/)).toHaveCount(0);
-  await finishWalk(page);
+  await finishQuote(page);
 
   await expect.poll(() => payload()?.captions?.length ?? 0, { timeout: 20_000 }).toBeGreaterThan(0);
   const captions = payload()!.captions as string[];
@@ -107,20 +97,20 @@ test('a kitchen filmed from the wrong place can be filmed again', async ({ page 
     body.roomType === 'kitchen' && n === 1 ? { ...SILENT, mismatch: { saw: 'office' } } : SILENT,
   );
   const payload = await stubAnalyze(page, PRICED);
-  await openWalk(page, ['Baño', 'Sala']);
+  await openWalk(page);
 
   const card = page.getByTestId('room-mismatch');
-  await shootUntil(page, card, 'the mismatch card');
+  await walkSpaces(page, ['Cocina'], { until: card });
   await expect(card).toContainText('Esto parece una oficina');
   await card.getByRole('button', { name: 'Repetir cocina' }).click();
 
   // Back at the kitchen's first step, filming it again.
   await expect(page.getByText(/Cocina · 1 de/)).toBeVisible();
-  await shootUntil(page, page.getByText('¿Está todo?'), 'the review');
+  await walkSpaces(page, []);
   expect(calls().filter((c) => c.roomType === 'kitchen' && !c.pointed).length).toBe(2);
   await expect(page.getByTestId('late-mismatch')).toHaveCount(0);
 
-  await finishWalk(page);
+  await finishQuote(page);
   await expect.poll(() => payload()?.captions?.length ?? 0, { timeout: 20_000 }).toBeGreaterThan(0);
   expect((payload()!.captions as string[]).every((c) => c.startsWith('[kitchen-1]'))).toBe(true);
 });
@@ -132,8 +122,8 @@ test('something the customer points at is named back and reaches the analysis', 
   );
   // And the analysis answers that this was not a home at all.
   const payload = await stubAnalyze(page, { status: 422, body: { reason: 'no_home', error: 'not a home' } });
-  await openWalk(page, ['Baño', 'Sala']);
-  await shootUntil(page, page.getByText('¿Está todo?'), 'the review');
+  await openWalk(page);
+  await walkSpaces(page, ['Cocina']);
 
   await page.getByRole('button', { name: /¿Me salté algo\? Enséñamelo/ }).click();
   await expect(page.getByText('¿En qué espacio está?')).toBeVisible();
@@ -141,11 +131,11 @@ test('something the customer points at is named back and reaches the analysis', 
 
   // One step, then straight back to the review.
   await expect(page.getByText('Apunta a lo que me faltó y quédate quieto.')).toBeVisible();
-  await shootUntil(page, page.getByText('¿Está todo?'), 'the review after pointing');
+  await walkSpaces(page, []);
   await expect(page.getByTestId('pointed-result')).toHaveText('Señalado: la lavadora');
   expect(calls().filter((c) => c.pointed).map((c) => c.roomType)).toEqual(['kitchen']);
 
-  await finishWalk(page);
+  await finishQuote(page);
   await expect.poll(() => payload()?.captions?.length ?? 0, { timeout: 20_000 }).toBeGreaterThan(0);
   expect(payload()!.captions).toContain('[kitchen-1] kitchen — Algo que faltaba, señalado por el cliente (Cocina)');
 

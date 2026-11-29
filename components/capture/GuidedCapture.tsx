@@ -2,33 +2,30 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Camera, Check, ChevronLeft, ChevronRight, Minus, Plus, RotateCcw, SkipForward, Mic, AlertTriangle, Loader2, X } from 'lucide-react';
+import { Camera, Check, ChevronLeft, ChevronRight, RotateCcw, SkipForward, Mic, AlertTriangle, Loader2, X } from 'lucide-react';
 import { encodeToBudget, FRAME_BUDGET_CHARS, TOTAL_BUDGET_CHARS } from '@/lib/vision/frames';
 import {
   SPACE_TEMPLATES,
-  buildPlan,
   captionFor,
-  droppedNote,
   joinList,
-  estimateWalkSeconds,
-  shortenedNote,
   wordsFor,
   planFrameCount,
   MAX_GUIDED_FRAMES,
-  MAX_SPACES,
+  OPEN_WALK_FRAMES,
   SEEN_STEPS,
-  moveSpaceNext,
-  pendingSpaces,
-  spaceFromSpeech,
+  openSpace,
   stepsFromSeen,
+  templateFromSpeech,
   templateKeyOf,
   type CaptureStep,
-  type SpaceSelection,
 } from '@/lib/capture/guide';
 import { SettleWatcher, STILL, difference, signatureOf, spreadPick, type Signature } from '@/lib/capture/scene';
 import { SAY, grayOf, isTooDark, panTooFast, sharpnessOf, usablePanFrames } from '@/lib/capture/quality';
 import {
   COMMANDS,
+  FREQUENCY_LABELS,
+  KIDS_LABELS,
+  PET_LABELS,
   PRODUCT_LABELS,
   SAY_CHAT,
   SAY_CHOOSE,
@@ -36,6 +33,10 @@ import {
   TOOLS_LABELS,
   WHEN_LABELS,
   parseDepth,
+  parseFrequency,
+  parseKids,
+  parseName,
+  parsePets,
   parseProducts,
   parseTools,
   parseWhen,
@@ -43,6 +44,9 @@ import {
   spokenQuestion,
   visitNote,
   wantsToContinue,
+  wantsToFinishWalk,
+  type CleaningFrequency,
+  type PetsAnswer,
   type ProductPreference,
   type TimeOfDay,
   type ToolsPreference,
@@ -87,10 +91,13 @@ import { REPAIR, depthChoicesFrom, noteFrom, repairNote, repairsFrom } from '@/l
  * and a whole video would be hundreds of megabytes up a phone connection.
  * Nothing of the video is kept or uploaded beyond those moments.
  *
- * Each space starts where the person chooses, is looked at first (the pan,
- * read once by the scout), and is then guided by what was seen, in the order
- * it sits along the sweep — see stepsFromSeen in lib/capture/guide.ts. When
- * the look fails, the fixed script carries on.
+ * It opens like a conversation (owner's decision, 29 nov 2026): hello, your
+ * name, which part of the home first. Nobody lists the home beforehand: after
+ * each space it asks where to go now, until the person says that is all —
+ * each space is given its share of the frames as it is added (openSpace in
+ * lib/capture/guide.ts). Each space is looked at first (the pan, read once by
+ * the scout) and then guided by what was seen, in the order it sits along the
+ * sweep — see stepsFromSeen. When the look fails, the fixed script carries on.
  *
  * The camera opens once and runs continuously. The phone says what to point
  * at, watches the stream, and takes the shot itself the moment the view has
@@ -135,6 +142,11 @@ export interface GuidedResult {
   depthChoices?: Record<string, 'surface' | 'deep'>;
   /** The spaces actually filmed, named in the walkthrough's language. */
   spaces: string[];
+  /**
+   * What the person said their name was, for the booking. Never sent to the
+   * model and never part of the price.
+   */
+  name?: string;
   /** The language the walkthrough was done in. */
   lang: Lang;
   /** What they answered in the closing chat: when, which products, whose vacuum. */
@@ -176,11 +188,18 @@ export interface GuidedCaptureProps {
    * screen lets the person change it.
    */
   locale?: string;
+  /**
+   * Asks the person's name before the first space. Off for the pilot, where
+   * whoever films is on the crew and is not a customer to greet.
+   */
+  greet?: boolean;
 }
 
 type Stage =
   | 'plan'
   | 'starting'
+  /** "¿Cómo te llamas?" — once, as the camera opens. */
+  | 'hello'
   | 'guiding'
   /** The room's first look is being read by the scout; the camera stays live. */
   | 'looking'
@@ -193,9 +212,9 @@ type Stage =
   | 'denied'
   | 'unsupported';
 
-/** The closing questions, in the order they are asked. */
-type ChatTopic = 'when' | 'products' | 'tools';
-const CHAT_ORDER: ChatTopic[] = ['when', 'products', 'tools'];
+/** The closing questions, in the order they are asked: the home first, then the visit. */
+type ChatTopic = 'kids' | 'pets' | 'frequency' | 'products' | 'when' | 'tools';
+const CHAT_ORDER: ChatTopic[] = ['kids', 'pets', 'frequency', 'products', 'when', 'tools'];
 
 /** The depths offered at the end, in order. Their words live in COPY. */
 const DEPTH_SLUGS = ['house-cleaning', 'deep-cleaning', 'move-out-cleaning'] as const;
@@ -247,12 +266,11 @@ const LOOK_TIMEOUT_MS = 12000;
 /** Frames of a sweep sent to the scout, in the order filmed. */
 const SCOUT_FRAMES = 6;
 
-/**
- * The room chooser waits this long after asking, then carries on with the
- * first space left. A walkthrough must still finish with nobody touching the
- * phone.
- */
-const CHOOSE_TIMEOUT_MS = 12000;
+/** A typed name, cleaned: letters, spaces, apostrophes and hyphens, 40 at most. */
+function typedName(text: string): string | null {
+  const clean = text.replace(/[^\p{L}\s'-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  return clean || null;
+}
 
 /** Up to `n` items spread evenly from first to last, in their order. */
 function evenly<T>(items: T[], n: number): T[] {
@@ -321,6 +339,7 @@ export function GuidedCapture({
   onPlan,
   title,
   locale,
+  greet = true,
 }: GuidedCaptureProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -397,8 +416,20 @@ export function GuidedCapture({
     if (remark) toldRemarks.current.add(spaceKey);
     return remark;
   }, []);
-  const [selection, setSelection] = useState<SpaceSelection>({ kitchen: 1, bathroom: 1, living_room: 1 });
   const [steps, setSteps] = useState<CaptureStep[]>([]);
+  /** What the person said their name was. Null until they say it, or if they would rather not. */
+  const [name, setName] = useState<string | null>(null);
+  const nameRef = useRef<string | null>(null);
+  nameRef.current = name;
+  const [nameDraft, setNameDraft] = useState('');
+  /** Voice answers to "¿cómo te llamas?" count only after it has been asked. */
+  const helloListenFrom = useRef(0);
+  /** Spaces given fewer close-ups so the rest of the home still fits. */
+  const [lightened, setLightened] = useState<string[]>([]);
+  /** Why the chooser is open: the walk is starting, a space was just filmed, or one was missing at the review. */
+  const [chooseFrom, setChooseFrom] = useState<'start' | 'space' | 'review'>('start');
+  /** Opened again from the review to add a space: closing goes back there, not to the start. */
+  const fromReview = useRef(false);
   const [index, setIndex] = useState(0);
   const [shots, setShots] = useState<{ step: CaptureStep; frame: string }[]>([]);
   const [heard, setHeard] = useState('');
@@ -468,9 +499,9 @@ export function GuidedCapture({
   /** The root of the walkthrough, scrolled back into view when the camera closes. */
   const rootRef = useRef<HTMLDivElement | null>(null);
 
-  const plan = buildPlan(selection);
-  const totalSpaces = Object.values(selection).reduce((a, b) => a + b, 0);
   const current = steps[index];
+  /** An open walk adds spaces as it goes; a replayed "after" pass walks a fixed plan. */
+  const openWalk = !fixedPlan?.length;
 
   /**
    * What asynchronous continuations read: a look that comes back after ten
@@ -480,13 +511,11 @@ export function GuidedCapture({
   const latest = useRef({ steps, scouted, answers, mismatch });
   latest.current = { steps, scouted, answers, mismatch };
 
-  // Fixed by the plan before the first shot, so every frame in one walkthrough
-  // is encoded to the same ceiling and the whole set fits. Divides by frames
-  // rather than steps, because a pan contributes several.
-  const budget = Math.min(
-    FRAME_BUDGET_CHARS,
-    Math.floor(TOTAL_BUDGET_CHARS / Math.max(1, planFrameCount(steps) || MAX_GUIDED_FRAMES)),
-  );
+  // The same ceiling for every frame of every walkthrough, so the whole set
+  // always fits. It used to be divided by the plan's frames, but an open walk
+  // has no plan when its first frame is taken — and an "after" pass encoded
+  // sharper than its "before" would be compared on picture quality, not dirt.
+  const budget = Math.min(FRAME_BUDGET_CHARS, Math.floor(TOTAL_BUDGET_CHARS / MAX_GUIDED_FRAMES));
 
   const stopStream = useCallback(() => {
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -718,6 +747,17 @@ export function GuidedCapture({
       // left, and a late echo of "el baño" there would choose the second one.
       const remark = gate && leavingSpace ? takeRemark(from.spaceKey) : undefined;
 
+      // An open walk asks where to go after every space: there is no list of
+      // what is left, only the person who knows the home. A replayed "after"
+      // pass walks its plan in order instead — frame i has to show what frame
+      // i showed in the "before".
+      if (leavingSpace && !fixedPlan?.length) {
+        prefaceRef.current = remark ?? null;
+        setChooseFrom('space');
+        setChooseAt(next);
+        setStage('choose');
+        return;
+      }
       if (next >= list.length) {
         stopStream();
         stopVoice();
@@ -726,13 +766,6 @@ export function GuidedCapture({
         return;
       }
       prefaceRef.current = remark ?? null;
-      // A replayed "after" pass keeps the order of the "before": frame i has
-      // to show what frame i showed.
-      if (leavingSpace && !fixedPlan?.length && pendingSpaces(list, next).length > 1) {
-        setChooseAt(next);
-        setStage('choose');
-        return;
-      }
       setIndex(next);
       setStage('guiding');
     },
@@ -856,54 +889,87 @@ export function GuidedCapture({
     proceed(next, from, { gate: false });
   }, [gateNext, index, steps, proceed]);
 
-  /** "¿Por dónde empezamos?" answered: that space's steps come next. */
-  const chooseSpace = useCallback(
-    (spaceKey: string, auto = false) => {
-      const at = chooseAtRef.current;
-      if (stageRef.current !== 'choose' || at === null) return;
-      const list = moveSpaceNext(latest.current.steps, at, spaceKey);
-      latest.current = { ...latest.current, steps: list };
-      setSteps(list);
-      setChooseAt(null);
-      // Chosen for them after the wait: said, so nobody wonders why the
-      // bathroom came first. A tapped choice needs no confirmation. Either
-      // way the remark about the room just left, kept back from the question,
-      // goes first.
-      if (auto && list[at]) {
-        const step = list[at];
-        const starting = SAY_CHOOSE[langRef.current].starting(
-          theSpace(step.roomType, wordsFor(step, langRef.current).spaceLabel, langRef.current),
-        );
-        prefaceRef.current = [prefaceRef.current, starting].filter(Boolean).join(' ');
-      }
-      setIndex(at);
-      setStage('guiding');
-    },
-    [],
-  );
+  /**
+   * A space chosen, tapped or said: its steps go in where the walk is, with
+   * their share of what is left of the frames. One that no longer fits is not
+   * offered on the screen; said aloud anyway, it is ignored rather than filmed
+   * for a price that could not include it.
+   */
+  const chooseSpace = useCallback((templateKey: string) => {
+    const at = chooseAtRef.current;
+    if (stageRef.current !== 'choose' || at === null) return;
+    const list = latest.current.steps;
+    const space = openSpace(templateKey, list, OPEN_WALK_FRAMES - planFrameCount(list));
+    if (!space || space.steps.length === 0) return;
+    const next = [...list.slice(0, at), ...space.steps, ...list.slice(at)];
+    latest.current = { ...latest.current, steps: next };
+    setSteps(next);
+    const key = space.steps[0].spaceKey;
+    // What its first look may spend on close-ups: what it was given, never more.
+    allowanceRef.current.set(key, space.steps.filter((s) => s.mode !== 'pan').length);
+    if (space.lightened) setLightened((prev) => [...prev, key]);
+    setChooseAt(null);
+    setIndex(at);
+    setStage('guiding');
+  }, []);
   const chooseRef = useRef(chooseSpace);
   chooseRef.current = chooseSpace;
 
+  /** "Ya es todo": to the review, with the last room's remark if it is still unsaid. */
+  const finishWalk = useCallback(() => {
+    if (stageRef.current !== 'choose' || latest.current.steps.length === 0) return;
+    stopStream();
+    stopVoice();
+    const remark = prefaceRef.current;
+    prefaceRef.current = null;
+    talk([remark, SAY_CHAT[langRef.current].done].filter(Boolean).join(' '));
+    fromReview.current = false;
+    setChooseAt(null);
+    setIndex(Math.max(0, latest.current.steps.length - 1));
+    setStage('review');
+  }, [stopStream, stopVoice, talk]);
+  const finishWalkRef = useRef(finishWalk);
+  finishWalkRef.current = finishWalk;
+
   /**
-   * Asks where to go, and goes on with the first space left if nobody answers.
-   * Only the question is said here. Whatever else is pending (the remark about
-   * the room just left) waits for the next instruction, because what is heard
-   * here picks a room and a remark is full of rooms: "El baño se ve muy bien",
+   * Asks where to go — with the greeting, the first time. Only that is said
+   * here. Whatever else is pending (the remark about the room just left)
+   * waits for the next instruction, because what is heard here adds a room or
+   * ends the walk, and a remark is full of rooms: "El baño se ve muy bien",
    * "the toilet", "los azulejos de la cocina".
+   *
+   * Nothing is chosen for the person if they do not answer. An open walk has
+   * no "first space left" to fall back on, and guessing which room they are
+   * standing in would film the wrong one.
    */
   useEffect(() => {
     if (stage !== 'choose' || chooseAt === null) return;
-    const line = chooseAt === 0 ? SAY_CHOOSE[langRef.current].first : SAY_CHOOSE[langRef.current].next;
+    const say = SAY_CHOOSE[langRef.current];
+    const line = chooseFrom === 'start' ? say.greet(nameRef.current) : chooseFrom === 'review' ? say.more : say.next;
     talk(line);
     setRemarkShown(null);
-    const speechMs = estimateSpeechMs(line);
-    chooseListenFrom.current = Date.now() + speechMs + LEAD_IN_MS;
-    const timer = setTimeout(() => {
-      const first = pendingSpaces(latest.current.steps, chooseAt)[0];
-      if (first) chooseRef.current(first.spaceKey, true);
-    }, speechMs + CHOOSE_TIMEOUT_MS);
-    return () => clearTimeout(timer);
-  }, [stage, chooseAt, talk]);
+    chooseListenFrom.current = Date.now() + estimateSpeechMs(line) + LEAD_IN_MS;
+  }, [stage, chooseAt, chooseFrom, talk]);
+
+  /** The name said or typed, or none, and on to "¿por qué parte empezamos?". */
+  const acceptName = useCallback((given: string | null) => {
+    if (stageRef.current !== 'hello') return;
+    setName(given);
+    nameRef.current = given;
+    setChooseFrom('start');
+    setChooseAt(latest.current.steps.length);
+    setStage('choose');
+  }, []);
+  const acceptNameRef = useRef(acceptName);
+  acceptNameRef.current = acceptName;
+
+  // "¿Cómo te llamas?", once, as the camera opens.
+  useEffect(() => {
+    if (stage !== 'hello') return;
+    const line = SAY_CHOOSE[langRef.current].askName;
+    talk(line);
+    helloListenFrom.current = Date.now() + estimateSpeechMs(line) + LEAD_IN_MS;
+  }, [stage, talk]);
 
   /** Closes the full-screen camera: back to the review when retaking, else to the start. */
   const closeWalk = useCallback(() => {
@@ -914,8 +980,11 @@ export function GuidedCapture({
     setChooseAt(null);
     setGateNext(null);
     setNotice(null);
-    if (retakeOf !== null) {
+    // Opened from the review — a retake, or a space that was missing — so
+    // closing goes back there with everything already filmed.
+    if (retakeOf !== null || fromReview.current) {
       setRetakeOf(null);
+      fromReview.current = false;
       setStage('review');
       return;
     }
@@ -926,7 +995,8 @@ export function GuidedCapture({
     setStage('plan');
   }, [retakeOf, stopStream, stopVoice]);
 
-  const fullScreen = stage === 'guiding' || stage === 'looking' || stage === 'questions' || stage === 'choose';
+  const fullScreen =
+    stage === 'hello' || stage === 'guiding' || stage === 'looking' || stage === 'questions' || stage === 'choose';
 
   // The page behind the camera must not scroll under somebody's thumb.
   useEffect(() => {
@@ -1028,7 +1098,8 @@ export function GuidedCapture({
   const openChat: ChatTopic | undefined =
     stage === 'chat'
       ? CHAT_ORDER.find((topic) =>
-          topic === 'when' ? !visit.when || (visit.when === 'date' && !visit.date) : !visit[topic],
+          // "No hay niños" is an answer: unanswered is undefined, not false.
+          topic === 'when' ? !visit.when || (visit.when === 'date' && !visit.date) : visit[topic] === undefined,
         )
       : undefined;
 
@@ -1052,7 +1123,25 @@ export function GuidedCapture({
     // tried before "move on", so "la semana siguiente" books a week instead
     // of skipping the question.
     let answered = false;
-    if (openChat === 'when') {
+    if (openChat === 'kids') {
+      const kids = parseKids(heard);
+      if (kids !== null) {
+        setVisitPart({ kids }, 'voice');
+        answered = true;
+      }
+    } else if (openChat === 'pets') {
+      const pets = parsePets(heard);
+      if (pets) {
+        setVisitPart({ pets }, 'voice');
+        answered = true;
+      }
+    } else if (openChat === 'frequency') {
+      const frequency = parseFrequency(heard);
+      if (frequency) {
+        setVisitPart({ frequency }, 'voice');
+        answered = true;
+      }
+    } else if (openChat === 'when') {
       const parsed = parseWhen(heard);
       if (parsed.when || parsed.timeOfDay) {
         setVisitPart(parsed, 'voice');
@@ -1322,12 +1411,26 @@ export function GuidedCapture({
         chatAnswerRef.current(transcript);
         return;
       }
-      // "La cocina", "el baño dos": only spaces still to film, and only once
-      // the question has been said. Nothing said in this stage names a room.
+      // "Me llamo Ana", "Ana" — once the question has been asked. Not clearly a
+      // name, nothing happens: the card is on the screen to type it.
+      if (stageRef.current === 'hello') {
+        if (Date.now() < helloListenFrom.current) return;
+        setHeard(transcript);
+        const said = parseName(transcript);
+        if (said) acceptNameRef.current(said);
+        else if (/\b(prefiero no|no quiero|rather not|skip)\b/.test(normalize(transcript))) acceptNameRef.current(null);
+        return;
+      }
+      // "La cocina", "vamos al baño", "ya es todo" — once the question has been
+      // said. Nothing said in this stage names a room or ends the walk.
       if (stageRef.current === 'choose') {
         if (Date.now() < chooseListenFrom.current) return;
         setHeard(transcript);
-        const key = spaceFromSpeech(transcript, pendingSpaces(latest.current.steps, chooseAtRef.current ?? 0));
+        if (wantsToFinishWalk(transcript)) {
+          finishWalkRef.current();
+          return;
+        }
+        const key = templateFromSpeech(transcript);
         if (key) chooseRef.current(key);
         return;
       }
@@ -1384,11 +1487,9 @@ export function GuidedCapture({
       return;
     }
 
-    const built = fixedPlan?.length ? { steps: fixedPlan } : buildPlan(selection);
-    if (built.steps.length === 0) {
-      setError(copy.pickOne);
-      return;
-    }
+    // An open walk starts empty and grows a space at a time; an "after" pass
+    // replays the plan of its "before".
+    const initial: CaptureStep[] = fixedPlan?.length ? fixedPlan : [];
 
     setStage('starting');
     try {
@@ -1403,9 +1504,9 @@ export function GuidedCapture({
         await videoRef.current.play().catch(() => {});
       }
 
-      setSteps(built.steps);
-      latest.current = { ...latest.current, steps: built.steps };
-      onPlan?.(built.steps);
+      setSteps(initial);
+      latest.current = { ...latest.current, steps: initial };
+      if (initial.length) onPlan?.(initial);
       setShots([]);
       setIndex(0);
       // A new walkthrough may be in a different home, or the same one with the
@@ -1414,21 +1515,30 @@ export function GuidedCapture({
       remarksRef.current = {};
       toldRemarks.current = new Set();
       prefaceRef.current = null;
-      // Each space's share of the frames, as the plan divided them; a room's
-      // first look may use less of it, never more.
+      // Each space's share of the frames. A fixed plan divided them up front;
+      // an open walk gives each space its share as it is added (chooseSpace).
+      // Either way a room's first look may use less of it, never more.
       const allowance = new Map<string, number>();
-      for (const step of built.steps) {
+      for (const step of initial) {
         if (step.mode !== 'pan') allowance.set(step.spaceKey, (allowance.get(step.spaceKey) ?? 0) + 1);
       }
       allowanceRef.current = allowance;
       adaptedRef.current = new Set();
       lookToken.current += 1;
+      setLightened([]);
+      fromReview.current = false;
+      setName(null);
+      nameRef.current = null;
+      setNameDraft('');
       setWalkStartedAt(Date.now());
-      if (!fixedPlan?.length && pendingSpaces(built.steps, 0).length > 1) {
+      if (initial.length) {
+        setStage('guiding');
+      } else if (greet) {
+        setStage('hello');
+      } else {
+        setChooseFrom('start');
         setChooseAt(0);
         setStage('choose');
-      } else {
-        setStage('guiding');
       }
       startVoice();
     } catch (err) {
@@ -1460,6 +1570,7 @@ export function GuidedCapture({
       focus: focusNotes || undefined,
       depthChoices: depthChoicesFrom(asked, answers),
       spaces: [...new Set(shots.map((s) => wordsFor(s.step, lang).spaceLabel))],
+      name: name ?? undefined,
       lang,
       visit: Object.keys(visit).length ? visit : undefined,
       repairs: repairs.length ? repairs : undefined,
@@ -1550,10 +1661,22 @@ export function GuidedCapture({
     const remaining = steps.filter((s) => s.spaceKey !== key);
     setShots((prev) => prev.filter((s) => s.step.spaceKey !== key));
     forgetSpace(key);
+    // Its key is free again: the next space of that kind is a new space, to
+    // be looked at, lit and given frames from scratch.
+    adaptedRef.current.delete(key);
+    allowanceRef.current.delete(key);
+    darkSpaces.current.delete(key);
+    setLightened((prev) => prev.filter((k) => k !== key));
     setSteps(remaining);
     if (stage !== 'questions') return;
     const next = resumeAt - removedBefore;
     setGateNext(null);
+    if (next >= remaining.length && openWalk) {
+      setChooseFrom('space');
+      setChooseAt(remaining.length);
+      setStage('choose');
+      return;
+    }
     if (next >= remaining.length) {
       stopStream();
       stopVoice();
@@ -1606,11 +1729,27 @@ export function GuidedCapture({
     void retake(at);
   }
 
-  function setCount(key: string, delta: number) {
-    setSelection((prev) => {
-      const next = Math.max(0, Math.min((prev[key] ?? 0) + delta, MAX_SPACES));
-      return { ...prev, [key]: next };
-    });
+  /**
+   * "Falta un espacio": the camera again, at the chooser, for a space that was
+   * left out when "ya es todo" came too early. Everything filmed is kept, and
+   * closing comes back here.
+   */
+  async function addMoreSpaces() {
+    setError('');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      fromReview.current = true;
+      setChooseFrom('review');
+      setChooseAt(steps.length);
+      setStage('choose');
+      startVoice();
+    } catch {
+      setError(copy.reopenFailed);
+    }
   }
 
   // ── Render ─────────────────────────────────────────────────────────────────
@@ -1711,75 +1850,20 @@ export function GuidedCapture({
           )}
         </div>
 
+        {/* No list of rooms to fill in: the walk asks where to go as it goes,
+            and the person knows their home better than any form does. */}
         <div>
           <h3 className="font-semibold">{copy.planTitle}</h3>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{copy.planIntro}</p>
+          <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">{copy.planLength}</p>
         </div>
-
-        <ul className="divide-y rounded-2xl border">
-          {SPACE_TEMPLATES.map((tpl) => {
-            const count = selection[tpl.key] ?? 0;
-            return (
-              <li key={tpl.key} className="flex items-center gap-3 p-3">
-                <span className="text-xl" aria-hidden>
-                  {tpl.emoji}
-                </span>
-                <span className="flex-1 text-sm font-medium">{lang === 'en' ? tpl.labelEn : tpl.label}</span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    aria-label={copy.remove(lang === 'en' ? tpl.labelEn : tpl.label)}
-                    onClick={() => setCount(tpl.key, -1)}
-                    disabled={count === 0}
-                    className="flex h-9 w-9 items-center justify-center rounded-lg border disabled:opacity-30"
-                  >
-                    <Minus className="h-4 w-4" />
-                  </button>
-                  <span className="w-5 text-center text-sm font-semibold tabular-nums">{count}</span>
-                  <button
-                    type="button"
-                    aria-label={copy.add(lang === 'en' ? tpl.labelEn : tpl.label)}
-                    onClick={() => setCount(tpl.key, 1)}
-                    className="flex h-9 w-9 items-center justify-center rounded-lg border"
-                  >
-                    <Plus className="h-4 w-4" />
-                  </button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-
-        {/* Named, never counted. "6 tomas de detalle" is the sentence that
-            once hid three whole rooms — and a room nobody filmed is a room
-            the price does not charge for. */}
-        {droppedNote(plan, lang) && (
-          <p className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            {droppedNote(plan, lang)}
-          </p>
-        )}
-
-        {shortenedNote(plan, lang) && (
-          <p className="text-xs text-slate-500 dark:text-slate-400">{shortenedNote(plan, lang)}</p>
-        )}
-
-        {totalSpaces > 0 && (
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            {copy.planSummary(
-              plan.steps.length,
-              planFrameCount(plan.steps),
-              Math.ceil(estimateWalkSeconds(plan.steps) / 60),
-            )}
-          </p>
-        )}
 
         {error && <p className="text-sm text-red-600">{error}</p>}
 
         <button
           type="button"
           onClick={begin}
-          disabled={disabled || stage === 'starting' || totalSpaces === 0}
+          disabled={disabled || stage === 'starting'}
           className="inline-flex min-h-[56px] w-full items-center justify-center gap-2 rounded-xl bg-brand-600 text-base font-semibold text-white disabled:opacity-60"
         >
           <Camera className="h-5 w-5" />
@@ -1793,8 +1877,17 @@ export function GuidedCapture({
 
   if (fullScreen) {
     const words = current ? wordsFor(current, lang) : null;
-    const choices = stage === 'choose' && chooseAt !== null ? pendingSpaces(steps, chooseAt) : [];
-    const sheet = stage === 'questions' || stage === 'choose';
+    const sheet = stage === 'questions' || stage === 'choose' || stage === 'hello';
+    // Counted within the space, not the walk: an open walk has no total, and
+    // "2 de 4" in the bathroom says where somebody is better than "9 de 23".
+    const ofSpace = current ? steps.filter((s) => s.spaceKey === current.spaceKey) : [];
+    const atInSpace = current ? ofSpace.findIndex((s) => s.id === current.id) : -1;
+    // What the chooser offers: every kind of space, those that still fit.
+    const framesLeft = OPEN_WALK_FRAMES - planFrameCount(steps);
+    const fitting = new Set(
+      stage === 'choose' ? SPACE_TEMPLATES.filter((t) => openSpace(t.key, steps, framesLeft)).map((t) => t.key) : [],
+    );
+    const filmed = [...new Set(shots.map((s) => wordsFor(s.step, lang).spaceLabel))];
     /* The camera fills the phone from the moment it opens, like the phone's
        own camera app: nobody should have to scroll to find the viewfinder
        while holding a fridge door open. Everything during the walk — the room
@@ -1830,11 +1923,16 @@ export function GuidedCapture({
                 <span className="h-2 w-2 animate-pulse rounded-full bg-white" /> REC {clock(recSeconds)}
               </span>
             </div>
-            {stage !== 'choose' && words && (
+            {stage !== 'choose' && stage !== 'hello' && words && (
               <>
                 <p className="mt-3 text-xs font-medium uppercase tracking-wide text-white/70">
-                  {copy.stepCounter(words.spaceLabel, index + 1, steps.length)}
+                  {copy.stepCounter(words.spaceLabel, atInSpace + 1, ofSpace.length)}
                 </p>
+                {/* Said on screen, never silently: fewer close-ups here is
+                    what lets the rooms still to come into the price. */}
+                {current && lightened.includes(current.spaceKey) && current.mode === 'pan' && stage === 'guiding' && (
+                  <p className="mt-1 text-xs text-amber-200">{copy.spaceLightened(words.spaceLabel)}</p>
+                )}
                 {/* The remark about the room just left, while it is being said. */}
                 {remarkShown && stage === 'guiding' && (
                   <p className="mt-1 text-sm leading-snug text-white/80">“{remarkShown}”</p>
@@ -1886,34 +1984,102 @@ export function GuidedCapture({
 
           <div
             className="absolute bottom-0 left-0 h-1 bg-brand-500 transition-all"
-            style={{ width: `${(index / Math.max(1, steps.length)) * 100}%` }}
+            style={{ width: `${(Math.max(0, atInSpace) / Math.max(1, ofSpace.length)) * 100}%` }}
           />
 
           {sheet && (
             <div className="absolute inset-x-0 bottom-0 max-h-[80%] space-y-3 overflow-y-auto rounded-t-3xl bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-slate-900 shadow-2xl dark:bg-slate-900 dark:text-white">
               {error && <p className="text-sm text-red-600">{error}</p>}
 
-              {/* Where to go next. The options are on the screen and never
-                  said aloud — see SAY_CHOOSE. */}
-              {stage === 'choose' && (
-                <div className="space-y-3" data-testid="choose-space">
-                  <p className="text-lg font-semibold">{chooseAt === 0 ? copy.chooseFirst : copy.chooseNext}</p>
+              {/* Hello, and a name to say it with. Typed or said; not needed. */}
+              {stage === 'hello' && (
+                <form
+                  className="space-y-3"
+                  data-testid="hello"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    acceptName(parseName(nameDraft) ?? typedName(nameDraft));
+                  }}
+                >
+                  <p className="text-lg font-semibold">{copy.nameTitle}</p>
+                  <input
+                    value={nameDraft}
+                    onChange={(e) => setNameDraft(e.target.value)}
+                    placeholder={copy.namePlaceholder}
+                    aria-label={copy.namePlaceholder}
+                    autoComplete="given-name"
+                    maxLength={40}
+                    className="min-h-[48px] w-full rounded-xl border bg-white px-3 text-base dark:bg-white/5"
+                  />
                   <div className="grid grid-cols-2 gap-2">
-                    {choices.map((space) => (
-                      <button
-                        key={space.spaceKey}
-                        type="button"
-                        onClick={() => chooseSpace(space.spaceKey)}
-                        className="flex min-h-[56px] items-center gap-2 rounded-xl border-2 px-3 text-left text-base font-medium dark:border-white/15"
-                      >
-                        <span aria-hidden>{SPACE_TEMPLATES.find((t) => t.key === templateKeyOf(space.spaceKey))?.emoji}</span>
-                        {wordsFor(space, lang).spaceLabel}
-                      </button>
-                    ))}
+                    <button
+                      type="submit"
+                      disabled={!typedName(nameDraft)}
+                      className="min-h-[52px] rounded-xl bg-brand-600 text-base font-semibold text-white disabled:opacity-50"
+                    >
+                      {copy.continue}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => acceptName(null)}
+                      className="min-h-[52px] rounded-xl border-2 text-sm font-medium dark:border-white/15"
+                    >
+                      {copy.nameSkip}
+                    </button>
                   </div>
                   <p className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                     {voiceOn && <Mic className="h-3.5 w-3.5 shrink-0" />}
-                    {voiceOn && heard ? copy.heard(heard) : copy.chooseHint}
+                    {voiceOn && heard ? copy.heard(heard) : copy.nameHint}
+                  </p>
+                </form>
+              )}
+
+              {/* Where to go now: any kind of space, as many as the home has,
+                  until "ya es todo". The options are on the screen and never
+                  said aloud — see SAY_CHOOSE. */}
+              {stage === 'choose' && (
+                <div className="space-y-3" data-testid="choose-space">
+                  <p className="text-lg font-semibold">{chooseFrom === 'start' ? copy.chooseFirst : copy.chooseNext}</p>
+                  {filmed.length > 0 && (
+                    <p className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                      <Check className="h-3.5 w-3.5 text-brand-600" /> {copy.chooseFilmed} {joinList(filmed, lang)}
+                    </p>
+                  )}
+                  {fitting.size === 0 ? (
+                    <p className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                      {copy.chooseFull}
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      {SPACE_TEMPLATES.filter((t) => fitting.has(t.key)).map((tpl) => (
+                        <button
+                          key={tpl.key}
+                          type="button"
+                          onClick={() => chooseSpace(tpl.key)}
+                          className="flex min-h-[52px] items-center gap-2 rounded-xl border-2 px-3 text-left text-sm font-medium dark:border-white/15"
+                        >
+                          <span aria-hidden>{tpl.emoji}</span>
+                          {lang === 'en' ? tpl.labelEn : tpl.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {steps.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={finishWalk}
+                      className="inline-flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-brand-600 text-base font-semibold text-white"
+                    >
+                      <Check className="h-5 w-5" /> {copy.chooseDone}
+                    </button>
+                  )}
+                  <p className="flex items-start gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    {voiceOn && <Mic className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
+                    <span>
+                      {voiceOn && heard ? copy.heard(heard) : copy.chooseHint}
+                      {steps.length > 0 && ` ${copy.chooseFinishHint}`}
+                    </span>
                   </p>
                 </div>
               )}
@@ -2096,13 +2262,79 @@ export function GuidedCapture({
         <div>
           <h3 className="font-semibold">{copy.chatTitle}</h3>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            {copy.chatIntro}
+            {copy.chatIntro} {copy.chatNotPrice}
           </p>
           {voiceOn && (
             <p className="mt-1 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
               <Mic className="h-3.5 w-3.5" /> {heard ? copy.heard(heard) : copy.listening}
             </p>
           )}
+        </div>
+
+        {/* The home first — who lives there and how it is kept — then the
+            visit. None of it reaches the price: see VisitDetails. */}
+        <div className={block('kids')}>
+          <p className="font-medium">{copy.kidsQuestion}</p>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            {([true, false] as const).map((value) => (
+              <button
+                key={String(value)}
+                type="button"
+                onClick={() => setVisitPart({ kids: value }, 'touch')}
+                className={chip(visit.kids === value)}
+              >
+                {KIDS_LABELS[lang][value ? 'yes' : 'no']}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className={block('pets')}>
+          <p className="font-medium">{copy.petsQuestion}</p>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            {(Object.keys(PET_LABELS[lang]) as PetsAnswer[]).map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setVisitPart({ pets: p }, 'touch')}
+                className={chip(visit.pets === p)}
+              >
+                {PET_LABELS[lang][p]}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className={block('frequency')}>
+          <p className="font-medium">{copy.frequencyQuestion}</p>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            {(Object.keys(FREQUENCY_LABELS[lang]) as CleaningFrequency[]).map((f) => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setVisitPart({ frequency: f }, 'touch')}
+                className={chip(visit.frequency === f)}
+              >
+                {FREQUENCY_LABELS[lang][f]}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className={block('products')}>
+          <p className="font-medium">{copy.productsQuestion}</p>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            {(Object.keys(PRODUCT_LABELS[lang]) as ProductPreference[]).map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setVisitPart({ products: p }, 'touch')}
+                className={chip(visit.products === p)}
+              >
+                {PRODUCT_LABELS[lang][p]}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className={block('when')}>
@@ -2138,22 +2370,6 @@ export function GuidedCapture({
                 className={chip(visit.timeOfDay === t)}
               >
                 {TIME_LABELS[lang][t]}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className={block('products')}>
-          <p className="font-medium">{copy.productsQuestion}</p>
-          <div className="mt-2 grid grid-cols-2 gap-2">
-            {(Object.keys(PRODUCT_LABELS[lang]) as ProductPreference[]).map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => setVisitPart({ products: p }, 'touch')}
-                className={chip(visit.products === p)}
-              >
-                {PRODUCT_LABELS[lang][p]}
               </button>
             ))}
           </div>
@@ -2283,8 +2499,10 @@ export function GuidedCapture({
             })}
 
             {/* "¿Me salté algo?" — the customer knows the house; the script
-                does not. Pointing beats describing: the model then sees it. */}
-            {stage === 'review' && shots.length > 0 && (
+                does not. Pointing beats describing: the model then sees it.
+                Gone once the walk holds as many frames as the server takes,
+                or the 37th would cost the whole quote. */}
+            {stage === 'review' && shots.length > 0 && planFrameCount(steps) < MAX_GUIDED_FRAMES && (
               <div className="rounded-xl border border-dashed p-3">
                 {!choosingMissed ? (
                   <button
@@ -2362,11 +2580,23 @@ export function GuidedCapture({
           >
             {copy.continue} <ChevronRight className="h-5 w-5" />
           </button>
-          {!fixedPlan?.length && (
+          {/* "Ya es todo" said too early is fixed here, without filming the
+              rest of the home again. */}
+          {openWalk && shots.length > 0 && (
+            <button
+              type="button"
+              onClick={addMoreSpaces}
+              className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border-2 border-brand-600 text-sm font-semibold text-brand-700 dark:text-brand-300"
+            >
+              <Camera className="h-4 w-4" /> {copy.addSpace}
+            </button>
+          )}
+          {openWalk && (
             <button
               type="button"
               onClick={() => {
                 setShots([]);
+                setSteps([]);
                 setIndex(0);
                 setStage('plan');
               }}

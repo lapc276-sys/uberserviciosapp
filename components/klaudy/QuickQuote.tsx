@@ -84,7 +84,7 @@ export function QuickQuote({ locale }: { locale: Locale }) {
    * filmed, and what the customer said about the day, products and repairs.
    * Null for a questionnaire price.
    */
-  const [walked, setWalked] = useState<{ spaces: string[]; notes?: string } | null>(null);
+  const [walked, setWalked] = useState<{ spaces: string[]; notes?: string; name?: string } | null>(null);
 
   const options = services.filter((s) => HOME_SERVICES.includes(s.slug));
 
@@ -120,7 +120,7 @@ export function QuickQuote({ locale }: { locale: Locale }) {
     setBusy(true);
     setError('');
     setPriced(null);
-    setWalked({ spaces: result.spaces, notes: result.notes });
+    setWalked({ spaces: result.spaces, notes: result.notes, name: result.name });
     try {
       const res = await fetch('/api/vision/analyze', {
         method: 'POST',
@@ -205,8 +205,8 @@ export function QuickQuote({ locale }: { locale: Locale }) {
     : walked
       ? [
           locale === 'es'
-            ? `Hola, quiero limpieza en Brooklyn. Hice el recorrido con la cámara (${walked.spaces.join(', ')}) y la página me dio ${shownPrice}.`
-            : `Hi, I need cleaning in Brooklyn. I did the camera walkthrough (${walked.spaces.join(', ')}) and your page quoted me ${shownPrice}.`,
+            ? `Hola${walked.name ? `, soy ${walked.name}` : ''}. Quiero limpieza en Brooklyn. Hice el recorrido con la cámara (${walked.spaces.join(', ')}) y la página me dio ${shownPrice}.`
+            : `Hi${walked.name ? `, this is ${walked.name}` : ''}. I need cleaning in Brooklyn. I did the camera walkthrough (${walked.spaces.join(', ')}) and your page quoted me ${shownPrice}.`,
           walked.notes,
           locale === 'es' ? '¿Cuándo tienes disponible?' : 'When are you available?',
         ]

@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import {
   SAY_CHAT,
   parseDepth,
+  parseFrequency,
+  parseKids,
+  parseName,
+  parsePets,
   parseProducts,
   parseTools,
   parseWhen,
@@ -10,7 +14,9 @@ import {
   spokenQuestion,
   visitNote,
   wantsToContinue,
+  wantsToFinishWalk,
 } from '../lib/capture/conversation';
+import { templateFromSpeech } from '../lib/capture/guide';
 import { promptFor } from '../lib/vision/upsell';
 import { OBJECT_TIME_COST } from '../lib/vision/model';
 import { ROOM_TYPES } from '../lib/vision/types';
@@ -120,7 +126,63 @@ test('nothing the bot says can be heard back as an answer', () => {
     assert.equal(parseProducts(line), null, `products: ${line}`);
     assert.equal(parseTools(line), null, `tools: ${line}`);
     assert.equal(parseDepth(line), null, `depth: ${line}`);
+    assert.equal(parseKids(line), null, `kids: ${line}`);
+    assert.equal(parsePets(line), null, `pets: ${line}`);
+    assert.equal(parseFrequency(line), null, `frequency: ${line}`);
+    assert.equal(parseName(line), null, `name: ${line}`);
+    assert.equal(wantsToFinishWalk(line), false, `finish: ${line}`);
+    assert.equal(templateFromSpeech(line), null, `room: ${line}`);
   }
+});
+
+// ── Who lives there, and how it is kept ─────────────────────────────────────
+
+test('children: a yes, a no, or a number — never the bare word the question says', () => {
+  for (const yes of ['sí', 'dos', 'tengo dos hijos', 'sí, un bebé', 'tenemos niños', 'yes', 'two', 'we have kids']) {
+    assert.equal(parseKids(yes), true, yes);
+  }
+  for (const no of ['no', 'no hay niños', 'no tenemos hijos', 'ninguno', 'no kids', 'none']) {
+    assert.equal(parseKids(no), false, no);
+  }
+  for (const unclear of ['niños', 'children', 'no sé', 'a veces vienen mis nietos']) {
+    assert.equal(parseKids(unclear), null, unclear);
+  }
+});
+
+test('pets: which ones, and a plain yes is not an answer', () => {
+  assert.equal(parsePets('un perro'), 'dog');
+  assert.equal(parsePets('tengo dos gatos'), 'cat');
+  assert.equal(parsePets('perro y gato'), 'both');
+  assert.equal(parsePets('a dog and two cats'), 'both');
+  assert.equal(parsePets('un conejo'), 'other');
+  assert.equal(parsePets('no'), 'none');
+  assert.equal(parsePets('no tengo perro'), 'none');
+  assert.equal(parsePets('no, pero tengo un gato'), 'cat');
+  assert.equal(parsePets("we don't have pets"), 'none');
+  assert.equal(parsePets('sí'), null);
+  assert.equal(parsePets('mascotas'), null);
+});
+
+test('how often the home is cleaned', () => {
+  assert.equal(parseFrequency('cada semana'), 'weekly');
+  assert.equal(parseFrequency('dos veces por semana'), 'weekly');
+  assert.equal(parseFrequency('cada dos semanas'), 'biweekly');
+  assert.equal(parseFrequency('cada quince días'), 'biweekly');
+  assert.equal(parseFrequency('una vez al mes'), 'monthly');
+  assert.equal(parseFrequency('hace tiempo que no'), 'rarely');
+  assert.equal(parseFrequency('casi nunca'), 'rarely');
+  assert.equal(parseFrequency('every other week'), 'biweekly');
+  assert.equal(parseFrequency('once a month'), 'monthly');
+  assert.equal(parseFrequency('not in a while'), 'rarely');
+  assert.equal(parseFrequency('no sé'), null);
+});
+
+test('the household goes to the company in Spanish, and a "no" is said as a no', () => {
+  assert.equal(
+    visitNote({ kids: false, pets: 'dog', frequency: 'rarely' }),
+    'Niños en casa: no. Mascotas: perro. Cada cuánto se limpia: hace tiempo que no.',
+  );
+  assert.equal(visitNote({ kids: true }), 'Niños en casa: sí.');
 });
 
 test('the company gets one readable paragraph, or nothing', () => {

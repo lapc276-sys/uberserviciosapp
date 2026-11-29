@@ -1,4 +1,4 @@
-import { normalize } from '../vision/voice-commands';
+import { findRoom, normalize } from '../vision/voice-commands';
 import type { ProductPreference } from '../vision/types';
 import type { Lang } from './lang';
 
@@ -102,8 +102,15 @@ export const SAY_CHAT = {
     tools: '¿Tienes aspiradora y trapeador que podamos usar, o los traemos nosotros?',
     depth: '¿Y qué tipo de limpieza quieres?',
     closing: 'Muy bien, gracias.',
-    /** When the last room is done. */
-    done: 'Ya está todo, gracias.',
+    /**
+     * When the person ends the walk. Not "ya está todo": that is how people
+     * end it, and the phone would be repeating the command it just obeyed.
+     */
+    done: 'Gracias, con esto puedo calcular el precio.',
+    /** About the home, before products, day and tools. */
+    kids: '¿Viven niños en la casa?',
+    pets: '¿Tienes mascotas?',
+    frequency: '¿Cada cuánto se limpia la casa?',
   },
   en: {
     moveOn: 'Noted, let us carry on.',
@@ -112,7 +119,10 @@ export const SAY_CHAT = {
     tools: 'Do you have a vacuum and a mop we can use, or should we bring ours?',
     depth: 'And what kind of cleaning would you like?',
     closing: 'Great, thank you.',
-    done: 'That is everything, thank you.',
+    done: 'Thank you, this is what I need for the price.',
+    kids: 'Do any children live in the home?',
+    pets: 'Do you have any pets?',
+    frequency: 'How often does the home get cleaned?',
   },
 } as const;
 
@@ -139,38 +149,136 @@ export const COMMANDS: Record<Lang, { capture: string[]; skip: string[] }> = {
 };
 
 /**
- * What the room chooser says. Never a room's name: the options are on the
- * screen, and a phone that said "¿la cocina o el baño?" could hear itself
- * and choose. The one line that names a room is said after the choice.
+ * What the walk says as it opens and between spaces (owner's decision, 29 nov
+ * 2026): a greeting, the person's name, "¿por qué parte empezamos?", and after
+ * each space "¿a dónde vamos ahora?" until they say it is everything.
+ *
+ * Never a room's name and never "ya es todo". What is heard while the chooser
+ * is open adds a room or ends the walk, and a phone that said "¿la cocina o el
+ * baño?" could hear itself and choose. The options are on the screen.
  */
-export const SAY_CHOOSE: Record<Lang, { first: string; next: string; starting: (space: string) => string; looking: string }> = {
+export const SAY_CHOOSE: Record<
+  Lang,
+  { askName: string; greet: (name: string | null) => string; next: string; more: string; looking: string }
+> = {
   es: {
-    first: '¿Por dónde empezamos? Dímelo o tócalo en la pantalla.',
-    next: '¿A qué espacio vamos ahora?',
-    starting: (space) => `Vamos con ${space}.`,
+    askName: '¡Hola! Antes de empezar, ¿cómo te llamas?',
+    greet: (name) =>
+      `${name ? `Hola, ${name}. ` : ''}Empezamos cuando quieras. ¿Por qué parte de la casa quieres empezar? Dímelo o tócalo en la pantalla.`,
+    next: 'Terminamos aquí. ¿A dónde vamos ahora?',
+    /** Opened again from the review, for a space that was left out. */
+    more: '¿Qué espacio falta?',
     looking: 'Déjame ver qué hay.',
   },
   en: {
-    first: 'Where do we start? Tell me or tap it on the screen.',
+    askName: 'Hi! Before we start, what is your name?',
+    greet: (name) =>
+      `${name ? `Hi, ${name}. ` : ''}We can start whenever you like. Which part of the home do you want to start with? Tell me or tap it on the screen.`,
     // Not "which space next?": "next" moves the walk on, and the phone hears itself.
-    next: 'Where do we go now?',
-    starting: (space) => `Here we go: ${space}.`,
+    next: 'We are finished here. Where do we go now?',
+    more: 'Which space is missing?',
     looking: 'Let me see what is here.',
   },
 };
 
+/**
+ * "Ya es todo", "that's all": every space has been shown.
+ *
+ * Only listened for while the chooser is open, and only once something has
+ * been filmed. "Terminamos" is deliberately not one of them: the bot says
+ * "Terminamos aquí" itself after every room.
+ */
+const FINISH_WALK =
+  /\b(ya es todo|eso es todo|es todo|ya esta todo|eso seria todo|ya no hay mas|no hay mas|nada mas|that'?s all|that is all|that'?s it|that is it|that'?s everything|that is everything|all done|nothing else)\b/;
+
+export function wantsToFinishWalk(heard: string): boolean {
+  return FINISH_WALK.test(normalize(heard));
+}
+
+/** Particles that live inside names: "José de la Cruz", "Van der Berg". */
+const NAME_PARTICLES = new Set(['de', 'del', 'la', 'las', 'los', 'y', 'da', 'do', 'dos', 'van', 'von', 'der', 'di', 'le']);
+
+/**
+ * Words that are never somebody's name: the question itself, greetings,
+ * answers, fillers, and the walk's own commands. The question has to be in
+ * here — "¿cómo te llamas?" heard back is three words, and three words is a
+ * perfectly good name.
+ */
+const NOT_A_NAME = new Set([
+  // The question and the greeting, both languages.
+  'como', 'te', 'llamas', 'llamo', 'cual', 'es', 'tu', 'su', 'nombre', 'antes', 'empezar', 'empezamos', 'hola',
+  'what', 'whats', "what's", 'is', 'your', 'name', 'before', 'we', 'start', 'hi', 'hello', 'hey',
+  // Answers and fillers.
+  'si', 'no', 'ok', 'okay', 'vale', 'claro', 'bueno', 'gracias', 'eh', 'este', 'pues', 'mira', 'oye', 'ya', 'nada',
+  'yes', 'yeah', 'nope', 'sure', 'thanks', 'thank', 'you', 'um', 'uh', 'well',
+  'prefiero', 'decirlo', 'decir', 'quiero', 'paso', 'pass', 'skip', 'rather', 'not', 'say',
+  // The walk's own words.
+  'listo', 'siguiente', 'saltar', 'foto', 'toma', 'dale', 'ready', 'next', 'photo', 'todo', 'all', 'done',
+  'tienes', 'mascotas', 'ninos', 'casa', 'parte', 'cuando', 'quieras', 'que', 'por', 'el', 'un', 'una', 'me', 'mi',
+  'yo', 'soy', 'the', 'a', 'an', 'it', 'its', "it's", 'this', 'that', 'my', 'i', 'im', "i'm", 'call',
+  // Everything else the walk says, which the tests pass through here too.
+  'anotado', 'seguimos', 'muy', 'bien', 'noted', 'let', 'us', 'carry', 'on', 'great',
+]);
+
+/** "Me llamo Ana", "soy Luis", "my name is Ana", or just "Ana". */
+const NAME_PREFIX = /^(?:hola |hi |hello )?(?:me llamo|mi nombre es|yo soy|soy|my name is|my name's|i am|i'm|it's|it is|this is|call me) (.+)$/;
+
+/**
+ * The person's name, from what they said or typed — or null when it is not
+ * clearly a name.
+ *
+ * Only for the greeting ("Hola, Ana") and for the company's lead. It never
+ * reaches the model or the price: the price comes from what the camera saw,
+ * never from who the customer is.
+ */
+export function parseName(heard: string): string | null {
+  const raw = heard.replace(/[.,;:!?¿¡"()]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!raw) return null;
+  const said = normalize(raw).split(' ');
+  const prefixed = said.join(' ').match(NAME_PREFIX);
+  // The same words in their original spelling, so "José" keeps its accent.
+  const from = prefixed ? said.length - prefixed[1].split(' ').length : 0;
+  const words = said.slice(from);
+  const original = raw.split(' ').slice(from);
+
+  if (words.length === 0 || words.length > 4 || original.length !== words.length) return null;
+  if (NAME_PARTICLES.has(words[0]) || NAME_PARTICLES.has(words[words.length - 1])) return null;
+  if (words.some((w) => !/^[a-z'-]+$/.test(w) || NOT_A_NAME.has(w))) return null;
+  if (words.join(' ').length > 30) return null;
+  // A room is an answer to a different question.
+  if (findRoom(words.join(' '))) return null;
+
+  return original
+    .map((w, i) => (i > 0 && NAME_PARTICLES.has(words[i]) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1)))
+    .join(' ');
+}
+
 // ── The closing chat ─────────────────────────────────────────────────────────
 //
-// Asked once the rooms are filmed: when, with what, and with whose vacuum.
-// None of it changes the minutes. All of it is what the company would ask on
-// the phone before agreeing to a time — asked here, it arrives with the lead
-// instead of costing a call.
+// Asked once the rooms are filmed: who lives there (children, pets), how often
+// it is cleaned, with what, when, and with whose vacuum. None of it changes
+// the minutes. All of it is what the company would ask on the phone before
+// agreeing to a time — asked here, it arrives with the lead instead of
+// costing a call.
 
 export type WhenPreference = 'asap' | 'this_week' | 'next_week' | 'date';
 export type TimeOfDay = 'morning' | 'afternoon' | 'any';
 /** Whose vacuum and mop. */
 export type ToolsPreference = 'customer' | 'bring';
+export type PetsAnswer = 'none' | 'dog' | 'cat' | 'both' | 'other';
+/** How often the home gets cleaned now, by whoever cleans it. */
+export type CleaningFrequency = 'weekly' | 'biweekly' | 'monthly' | 'rarely';
 
+/**
+ * What the customer said in the closing chat.
+ *
+ * Children, pets and how often the home is cleaned (owner's decision, 29 nov
+ * 2026) are for the company and the crew — which products, which doors to
+ * keep shut, what to expect at the door. None of it changes the price. The
+ * dirt is priced from what the camera saw; pricing from who lives there is
+ * pricing from personal data, which New York requires to be declared next to
+ * the price (see CLAUDE.md).
+ */
 export interface VisitDetails {
   when?: WhenPreference;
   /** YYYY-MM-DD, when `when` is 'date'. */
@@ -178,6 +286,9 @@ export interface VisitDetails {
   timeOfDay?: TimeOfDay;
   products?: ProductPreference;
   tools?: ToolsPreference;
+  kids?: boolean;
+  pets?: PetsAnswer;
+  frequency?: CleaningFrequency;
 }
 
 export const WHEN_LABELS: Record<Lang, Record<WhenPreference, string>> = {
@@ -196,6 +307,81 @@ export const TOOLS_LABELS: Record<Lang, Record<ToolsPreference, string>> = {
   es: { customer: 'Tengo, pueden usarlos', bring: 'Tráiganlos ustedes' },
   en: { customer: 'I have them, use mine', bring: 'Please bring yours' },
 };
+export const KIDS_LABELS: Record<Lang, Record<'yes' | 'no', string>> = {
+  es: { yes: 'Sí, hay niños', no: 'No hay niños' },
+  en: { yes: 'Yes, there are kids', no: 'No kids' },
+};
+export const PET_LABELS: Record<Lang, Record<PetsAnswer, string>> = {
+  es: { none: 'No tengo', dog: 'Perro', cat: 'Gato', both: 'Perro y gato', other: 'Otra mascota' },
+  en: { none: 'No pets', dog: 'Dog', cat: 'Cat', both: 'Dog and cat', other: 'Another pet' },
+};
+export const FREQUENCY_LABELS: Record<Lang, Record<CleaningFrequency, string>> = {
+  es: { weekly: 'Cada semana', biweekly: 'Cada dos semanas', monthly: 'Una vez al mes', rarely: 'Hace tiempo que no' },
+  en: { weekly: 'Every week', biweekly: 'Every two weeks', monthly: 'Once a month', rarely: 'Not in a while' },
+};
+
+/**
+ * Whether children live there. A number is a yes ("dos"); the bare word is
+ * not, because the question says it ("¿Viven niños en la casa?").
+ */
+export function parseKids(heard: string): boolean | null {
+  const t = normalize(heard);
+  if (/\b(no hay ninos|no tengo (hijos|ninos)|no tenemos (hijos|ninos)|sin ninos|ninguno|no kids|no children|none)\b/.test(t)) {
+    return false;
+  }
+  if (/\b(tengo|tenemos) (un |una |dos |tres |cuatro |\d+ )?(hijos?|hijas?|ninos?|ninas?|bebes?|nenes?)\b/.test(t)) return true;
+  if (/\b(i|we) have (a |one |two |three |four |\d+ )?(kids?|children|child|baby|babies|toddlers?)\b/.test(t)) return true;
+  if (/\b(un|una|uno|dos|tres|cuatro|cinco|one|two|three|four|five|[1-9])\b/.test(t) && !/\bno\b/.test(t)) return true;
+  return parseYesNo(t);
+}
+
+const DOG_WORDS = /\b(perros?|perritos?|perras?|cachorros?|dogs?|puppy|puppies)\b/;
+const CAT_WORDS = /\b(gatos?|gatitos?|gatas?|cats?|kittens?|kitty)\b/;
+const OTHER_PETS = /\b(pajaros?|loros?|conejos?|hamsters?|peces|pez|tortugas?|cuyos?|birds?|parrots?|rabbits?|bunny|fish|turtles?|guinea pigs?)\b/;
+
+/**
+ * Which pets. A plain "sí" is not an answer: it says nothing about which, and
+ * the options are on the screen. "No tengo perro" is a no, "no, pero tengo un
+ * gato" is a cat.
+ */
+export function parsePets(heard: string): PetsAnswer | null {
+  const t = normalize(heard);
+  const denied = /^(no|nop|nope|ninguna|ninguno|none|sin)\b/.test(t) || /\b(no tengo|no tenemos|no hay|don'?t have|do not have|no pets)\b/.test(t);
+  if (denied && !/\b(pero|but)\b/.test(t)) return 'none';
+  const dog = DOG_WORDS.test(t);
+  const cat = CAT_WORDS.test(t);
+  if (dog && cat) return 'both';
+  if (dog) return 'dog';
+  if (cat) return 'cat';
+  if (OTHER_PETS.test(t)) return 'other';
+  return parseYesNo(t) === false ? 'none' : null;
+}
+
+/** How often the home is cleaned: "cada dos semanas", "once a month", "hace tiempo que no". */
+export function parseFrequency(heard: string): CleaningFrequency | null {
+  const t = normalize(heard);
+  if (
+    /\b(cada (dos|2) semanas|cada (quince|15) dias|quincenal\w*|dos veces al mes|every (two|2|other) weeks?|biweekly|twice a month)\b/.test(t)
+  ) {
+    return 'biweekly';
+  }
+  if (
+    /\b(cada semana|todas las semanas|semanal\w*|\w+ veces (a|por) (la )?semana|todos los dias|a diario|every week|weekly|once a week|\w+ times a week|every day|daily)\b/.test(
+      t,
+    )
+  ) {
+    return 'weekly';
+  }
+  if (/\b(cada mes|una vez al mes|mensual\w*|every month|monthly|once a month)\b/.test(t)) return 'monthly';
+  if (
+    /\b(hace (tiempo|mucho|meses|un ano|anos)|casi nunca|nunca|rara vez|de vez en cuando|not in a while|a long time|rarely|never|hardly ever|once in a while)\b/.test(
+      t,
+    )
+  ) {
+    return 'rarely';
+  }
+  return null;
+}
 
 /** "esta semana por la mañana", "next week in the afternoon" — either part, both, or neither. */
 export function parseWhen(heard: string): { when?: WhenPreference; timeOfDay?: TimeOfDay } {
@@ -302,9 +488,20 @@ export function visitNote(details: VisitDetails): string | undefined {
         : 'Aspiradora y trapeador: hay que llevarlos.',
     );
   }
+  if (details.kids !== undefined) parts.push(`Niños en casa: ${details.kids ? 'sí' : 'no'}.`);
+  if (details.pets) parts.push(`Mascotas: ${PET_NOTE[details.pets]}.`);
+  if (details.frequency) parts.push(`Cada cuánto se limpia: ${FREQUENCY_LABELS.es[details.frequency].toLowerCase()}.`);
 
   return parts.length ? parts.join(' ') : undefined;
 }
+
+const PET_NOTE: Record<PetsAnswer, string> = {
+  none: 'no',
+  dog: 'perro',
+  cat: 'gato',
+  both: 'perro y gato',
+  other: 'otra mascota',
+};
 
 /**
  * A question as it is said out loud: the question, then what a yes costs.
