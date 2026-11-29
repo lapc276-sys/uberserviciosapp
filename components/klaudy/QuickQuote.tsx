@@ -1,7 +1,7 @@
 'use client';
 
-import { useState } from 'react';
-import { MessageCircle, Loader2, Camera, ChevronDown, AlertTriangle } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { MessageCircle, Loader2, Camera, AlertTriangle } from 'lucide-react';
 import { GuidedCapture, type GuidedResult } from '@/components/capture/GuidedCapture';
 import { readJson } from '@/lib/http';
 import { services } from '@/lib/config/services';
@@ -49,6 +49,9 @@ interface Priced {
 
 const HOME_SERVICES = ['house-cleaning', 'deep-cleaning', 'move-out-cleaning'];
 
+/** Fired by the camera button at the top of the page; the price card opens the walkthrough. */
+export const OPEN_CAMERA_EVENT = 'klaudy:open-camera';
+
 export function QuickQuote({ locale }: { locale: Locale }) {
   const t = COPY[locale];
 
@@ -62,6 +65,20 @@ export function QuickQuote({ locale }: { locale: Locale }) {
   const [error, setError] = useState('');
 
   const [cameraOpen, setCameraOpen] = useState(false);
+
+  // Opened from the button at the top of the page, or from a link to
+  // "#camara" — the page scrolls here by itself, and the walkthrough is
+  // already open when it arrives.
+  useEffect(() => {
+    const open = () => {
+      setPriced(null);
+      setError('');
+      setCameraOpen(true);
+    };
+    if (window.location.hash === '#camara') open();
+    window.addEventListener(OPEN_CAMERA_EVENT, open);
+    return () => window.removeEventListener(OPEN_CAMERA_EVENT, open);
+  }, []);
   /**
    * What the walkthrough learned that the price does not carry: the spaces it
    * filmed, and what the customer said about the day, products and repairs.
@@ -201,7 +218,7 @@ export function QuickQuote({ locale }: { locale: Locale }) {
   const bookLink = priced ? whatsappLink(bookMessage) : null;
 
   return (
-    <div className="rounded-2xl border p-5 dark:border-white/10">
+    <div id="camara" className="scroll-mt-20 rounded-2xl border p-5 dark:border-white/10">
       {busy ? (
         <div className="py-12 text-center">
           <Loader2 className="mx-auto h-8 w-8 animate-spin text-brand-600" />
@@ -288,6 +305,26 @@ export function QuickQuote({ locale }: { locale: Locale }) {
         </div>
       ) : (
         <div className="space-y-5">
+          {/* The camera first: it is the more exact price, and the owner wants
+              it to be the first thing seen here rather than a link under the
+              form. The form stays right below for whoever only wants a number. */}
+          <div>
+            <button
+              type="button"
+              onClick={() => setCameraOpen(true)}
+              className="inline-flex min-h-[56px] w-full items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 text-left text-base font-semibold text-white"
+            >
+              <Camera className="h-5 w-5 shrink-0" /> {t.quoteToggle}
+            </button>
+            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">{t.quoteWhy}</p>
+          </div>
+
+          <div className="flex items-center gap-3 text-xs text-slate-400" aria-hidden>
+            <span className="h-px flex-1 bg-slate-200 dark:bg-white/10" />
+            {t.quoteOrSize}
+            <span className="h-px flex-1 bg-slate-200 dark:bg-white/10" />
+          </div>
+
           {/* House or apartment */}
           <div className="grid grid-cols-2 gap-2">
             {(['apartment', 'house'] as const).map((type) => (
@@ -362,21 +399,6 @@ export function QuickQuote({ locale }: { locale: Locale }) {
           </button>
 
           {error && <p className="text-sm text-red-600">{error}</p>}
-
-          {/* The camera, offered rather than imposed. */}
-          <div className="border-t pt-4 dark:border-white/10">
-            <button
-              type="button"
-              onClick={() => setCameraOpen(true)}
-              className="inline-flex w-full items-center justify-between gap-2 text-left"
-            >
-              <span className="flex items-center gap-2 text-sm font-medium text-brand-700 dark:text-brand-300">
-                <Camera className="h-4 w-4" /> {t.quoteToggle}
-              </span>
-              <ChevronDown className="h-4 w-4 shrink-0 -rotate-90 text-slate-400" />
-            </button>
-            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">{t.quoteWhy}</p>
-          </div>
         </div>
       )}
     </div>

@@ -125,13 +125,37 @@ export const SAY_CHAT = {
  * in English — no "okay", no "now".
  */
 export const COMMANDS: Record<Lang, { capture: string[]; skip: string[] }> = {
+  // "siguiente" / "next" keep what is in front of the camera and move on: the
+  // walkthrough is a video now, and the button that says "Siguiente" does the
+  // same. Skipping is said as skipping.
   es: {
-    capture: ['listo', 'foto', 'toma', 'dale', 'ready'],
-    skip: ['saltar', 'salta', 'no tengo', 'no hay', 'siguiente', 'pasa', 'skip'],
+    capture: ['listo', 'foto', 'toma', 'dale', 'ready', 'siguiente'],
+    skip: ['saltar', 'salta', 'no tengo', 'no hay', 'pasa', 'skip'],
   },
   en: {
-    capture: ['ready', 'shoot', 'snap', 'capture', 'photo'],
-    skip: ['skip', 'next', "don't have", 'dont have', 'none', 'pass'],
+    capture: ['ready', 'shoot', 'snap', 'capture', 'photo', 'next'],
+    skip: ['skip', "don't have", 'dont have', 'none', 'pass'],
+  },
+};
+
+/**
+ * What the room chooser says. Never a room's name: the options are on the
+ * screen, and a phone that said "¿la cocina o el baño?" could hear itself
+ * and choose. The one line that names a room is said after the choice.
+ */
+export const SAY_CHOOSE: Record<Lang, { first: string; next: string; starting: (space: string) => string; looking: string }> = {
+  es: {
+    first: '¿Por dónde empezamos? Dímelo o tócalo en la pantalla.',
+    next: '¿A qué espacio vamos ahora?',
+    starting: (space) => `Vamos con ${space}.`,
+    looking: 'Déjame ver qué hay.',
+  },
+  en: {
+    first: 'Where do we start? Tell me or tap it on the screen.',
+    // Not "which space next?": "next" moves the walk on, and the phone hears itself.
+    next: 'Where do we go now?',
+    starting: (space) => `Here we go: ${space}.`,
+    looking: 'Let me see what is here.',
   },
 };
 

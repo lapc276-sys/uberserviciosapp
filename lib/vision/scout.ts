@@ -30,7 +30,12 @@ import { ISSUES, coerceConditions, type ObjectCondition } from './remarks';
  * script rather than stalling — see `scoutRoom`'s empty return.
  */
 
-const MAX_SCOUT_FRAMES = 4;
+/**
+ * Frames looked at per room. Six, so a sweep can be read end to end: the
+ * walkthrough builds the room's close-ups from where each thing sits in it.
+ * Low detail, so six cost about what one high-detail frame would.
+ */
+export const MAX_SCOUT_FRAMES = 6;
 
 const SYSTEM_PROMPT = `You are looking at frames captured seconds ago by someone walking through a home with a phone.
 
@@ -50,6 +55,8 @@ ${Object.keys(OBJECT_TIME_COST).sort().join(', ')}
 
 Count what you see. Ten cabinet doors is cabinet:10. Do not list an object because a room of this type usually has one: a kitchen you cannot see the oven in has no oven. If a frame is dark or blurry, lower your confidence rather than guessing.
 
+The frames are numbered in the order the phone moved. For each object, also say "frame": the number of the frame where it is clearest. When the person swept the room, that is where it sits along the sweep; it is used to guide them from one thing to the next in a single direction, so give the frame you actually see it in.
+
 For each object, also rate how dirty THAT object looks, as "dirt": 0 = clean, 1 = a little (light dust, a few marks), 2 = dirty (visible grease, stains or buildup), 3 = very dirty. When it is 1 or more, name the main problem as "issue", using exactly one of: ${ISSUES.join(', ')}. If you cannot see the object well enough to judge, leave "dirt" out.
 
 Also rate clutter 0-100: how much is out of place and would have to be moved before cleaning could start. 0 is clear surfaces, 100 is unusable.
@@ -62,16 +69,19 @@ And count, roughly, three things you can see:
 ${damagePromptSection()}
 
 Respond ONLY with JSON:
-{"scene":"kitchen","sceneConfidence":0.0-1.0,"objects":[{"name":"oven","count":1,"confidence":0.0-1.0,"dirt":0,"issue":"grease"}],"clutter":0,"tidying":{"toClear":0,"elsewhere":0,"dishes":0},"damage":[{"kind":"cabinet","confidence":0.0-1.0}]}`;
+{"scene":"kitchen","sceneConfidence":0.0-1.0,"objects":[{"name":"oven","count":1,"confidence":0.0-1.0,"frame":1,"dirt":0,"issue":"grease"}],"clutter":0,"tidying":{"toClear":0,"elsewhere":0,"dishes":0},"damage":[{"kind":"cabinet","confidence":0.0-1.0}]}`;
 
 /** What the frames show, by the model's account, before any object is listed. */
 export type Scene = RoomType | 'none' | 'unclear';
+
+/** An object, and the frame of the sweep it is clearest in (1 = where the sweep began). */
+export type SeenObject = DetectedObject & { frame?: number };
 
 export interface ScoutResult {
   /** "none" for a car or a street; "unclear" when it could not tell. */
   scene: Scene;
   sceneConfidence: number;
-  objects: DetectedObject[];
+  objects: SeenObject[];
   soil: SoilScores;
   /** What the questions about tidying and dishes are built from. */
   tidying?: TidyingCounts;
@@ -133,7 +143,7 @@ function coerceScene(value: unknown): Scene {
   return (ROOM_TYPES as readonly string[]).includes(s) && s !== 'other' ? (s as RoomType) : 'unclear';
 }
 
-export function coerceScout(parsed: unknown): ScoutResult {
+export function coerceScout(parsed: unknown, frameCount = MAX_SCOUT_FRAMES): ScoutResult {
   const raw = parsed as {
     scene?: unknown;
     sceneConfidence?: unknown;
@@ -155,11 +165,18 @@ export function coerceScout(parsed: unknown): ScoutResult {
         .filter((o): o is Record<string, unknown> => typeof o === 'object' && o !== null)
         .filter((o) => typeof o.name === 'string' && o.name.trim())
         .slice(0, 25)
-        .map((o) => ({
-          name: String(o.name).trim().toLowerCase(),
-          count: Math.max(1, Math.min(Number(o.count) || 1, 20)),
-          confidence: Math.max(0, Math.min(Number(o.confidence) || 0.5, 1)),
-        }))
+        .map((o) => {
+          // Where along the sweep: a frame that was sent, or nothing — a
+          // position the model made up would send somebody back and forth.
+          const frame = Number(o.frame);
+          const at = Number.isInteger(frame) && frame >= 1 && frame <= frameCount ? frame : undefined;
+          return {
+            name: String(o.name).trim().toLowerCase(),
+            count: Math.max(1, Math.min(Number(o.count) || 1, 20)),
+            confidence: Math.max(0, Math.min(Number(o.confidence) || 0.5, 1)),
+            ...(at ? { frame: at } : {}),
+          };
+        })
         // A name outside the catalogue prices at zero and would produce a
         // question about something that costs nothing, so it is dropped here
         // rather than further down where it looks like a pricing bug.
@@ -202,9 +219,13 @@ export async function scoutRoom(
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey || frames.length === 0) return NOTHING;
 
-  // The last frames of a pan are the ones taken once the sweep settled; the
-  // first are usually still moving.
-  const looked = frames.slice(-MAX_SCOUT_FRAMES);
+  // A sweep arrives in the order it was filmed; if there are more frames than
+  // can be looked at, keep them spread from end to end so the sweep is still
+  // whole, and still in order.
+  const looked =
+    frames.length <= MAX_SCOUT_FRAMES
+      ? frames
+      : Array.from({ length: MAX_SCOUT_FRAMES }, (_, i) => frames[Math.round((i * (frames.length - 1)) / (MAX_SCOUT_FRAMES - 1))]);
 
   try {
     const res = await fetch('https://api.openai.com/v1/chat/completions', {
@@ -227,12 +248,12 @@ export async function scoutRoom(
                 // is how a car seat became a microwave.
                 text: options.pointed
                   ? `The person was asked to point the camera at something in the ${roomType} that a walkthrough missed. Say the scene, then list only the object or objects at the centre of the frame.`
-                  : `The person was asked to film the ${roomType}. Say what the frames actually show, then list what you can see.`,
+                  : `The person was asked to film the ${roomType}, sweeping slowly from left to right. The ${looked.length} frames are in the order the phone moved: frame 1 is where the sweep began, frame ${looked.length} where it ended. Say what the frames actually show, then list what you can see, with the frame each thing is clearest in.`,
               },
-              ...looked.map((url) => ({
-                type: 'image_url' as const,
-                image_url: { url, detail: 'low' as const },
-              })),
+              ...looked.flatMap((url, i) => [
+                { type: 'text' as const, text: `Frame ${i + 1}` },
+                { type: 'image_url' as const, image_url: { url, detail: 'low' as const } },
+              ]),
             ],
           },
         ],
@@ -248,7 +269,7 @@ export async function scoutRoom(
     const content = data.choices?.[0]?.message?.content;
     if (!content) return NOTHING;
 
-    return coerceScout(JSON.parse(content));
+    return coerceScout(JSON.parse(content), looked.length);
   } catch (err) {
     // Includes the abort the caller fires when the person moved on. Nothing
     // here is worth surfacing to somebody holding a phone.

@@ -70,7 +70,7 @@ async function shootUntilReview(page: Page, { letPanFinish = false, deadlineMs =
 
   while (Date.now() < until) {
     if (await page.getByText('¿Está todo?').isVisible().catch(() => false)) return;
-    const shoot = page.getByRole('button', { name: /Tomar ya/ });
+    const shoot = page.getByRole('button', { name: /^Siguiente/ });
     if (await shoot.isVisible().catch(() => false)) {
       await shoot.click({ timeout: 5000 }).catch(() => {});
     }
@@ -97,7 +97,7 @@ test('the walkthrough is offered before any file picker', async ({ page }) => {
   // The whole point of the guided flow: nobody is sent to their gallery. A
   // regression here is a silent return to "record, save, come back, find it".
   await expect(page.getByRole('button', { name: /Empezar el recorrido/ })).toBeVisible();
-  await expect(page.getByText(/la cámara dispara sola/)).toBeVisible();
+  await expect(page.getByText(/No tienes que pulsar nada/)).toBeVisible();
 });
 
 test('captures every step and sends one caption per frame', async ({ page }) => {
@@ -152,7 +152,7 @@ test('goes back a step and discards what it caught', async ({ page }) => {
   await page.getByRole('button', { name: /Empezar el recorrido/ }).click();
 
   for (let i = 0; i < 3; i++) {
-    await page.getByRole('button', { name: /Tomar ya/ }).click();
+    await page.getByRole('button', { name: /^Siguiente/ }).click();
     await page.waitForTimeout(400);
   }
 
@@ -182,8 +182,8 @@ test('retaking one frame replaces it instead of adding another', async ({ page }
   expect(before).toBeGreaterThan(3);
 
   await page.locator('button img').nth(2).click();
-  await expect(page.getByRole('button', { name: /Repetir esta foto/ })).toBeVisible();
-  await page.getByRole('button', { name: /Repetir esta foto/ }).click();
+  await expect(page.getByRole('button', { name: /Usar esta toma/ })).toBeVisible();
+  await page.getByRole('button', { name: /Usar esta toma/ }).click();
 
   await expect(page.getByText('¿Está todo?')).toBeVisible();
   // Appending instead of replacing would quietly double a step's frames and

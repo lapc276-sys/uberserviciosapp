@@ -1,8 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { MessageCircle, Phone, MapPin, Check, Loader2, Languages } from 'lucide-react';
-import { QuickQuote } from '@/components/klaudy/QuickQuote';
+import { MessageCircle, Phone, MapPin, Check, Loader2, Languages, Camera } from 'lucide-react';
+import { QuickQuote, OPEN_CAMERA_EVENT } from '@/components/klaudy/QuickQuote';
 import { startingPrice } from '@/lib/pricing/klaudy';
 import { services } from '@/lib/config/services';
 import { site } from '@/lib/config/site';
@@ -124,6 +124,16 @@ export function Landing() {
               className="inline-flex min-h-[56px] items-center justify-center gap-2 rounded-xl bg-brand-600 px-6 text-base font-semibold text-white"
             >
               {t.heroCtaQuote}
+            </a>
+            {/* The camera at the top of the page, as the owner asked: the
+                more exact price should not be found only by scrolling past
+                the form. It opens the walkthrough straight away. */}
+            <a
+              href="#camara"
+              onClick={() => window.dispatchEvent(new Event(OPEN_CAMERA_EVENT))}
+              className="inline-flex min-h-[56px] items-center justify-center gap-2 rounded-xl border-2 border-brand-600 px-6 text-base font-semibold text-brand-700 dark:text-brand-300"
+            >
+              <Camera className="h-5 w-5" /> {t.heroCtaCamera}
             </a>
             {wa && (
               <a
