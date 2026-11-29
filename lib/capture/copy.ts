@@ -20,13 +20,10 @@ export interface CaptureCopy {
   // Planning
   planTitle: string;
   planIntro: string;
-  remove: (space: string) => string;
-  add: (space: string) => string;
-  planSummary: (steps: number, photos: number, minutes: number) => string;
+  planLength: string;
   start: string;
   startShort: string;
   opening: string;
-  pickOne: string;
   replayTitle: string;
   replayIntro: (steps: number) => string;
   // Camera
@@ -47,10 +44,21 @@ export interface CaptureCopy {
   retakeThis: string;
   /** While the room's first look is being read. */
   looking: string;
+  /** The greeting, before the first space. */
+  nameTitle: string;
+  nameHint: string;
+  namePlaceholder: string;
+  nameSkip: string;
   /** The room chooser, before the first space and between spaces. */
   chooseFirst: string;
   chooseNext: string;
   chooseHint: string;
+  chooseFinishHint: string;
+  chooseDone: string;
+  chooseFilmed: string;
+  chooseFull: string;
+  /** A space given fewer close-ups so the rest of the home still fits. */
+  spaceLightened: (space: string) => string;
   /** The X that closes the full-screen walkthrough. */
   closeWalk: string;
   dontHave: string;
@@ -90,11 +98,16 @@ export interface CaptureCopy {
   skipped: (n: number) => string;
   noPhotos: string;
   continue: string;
+  addSpace: string;
   startOver: string;
   // Closing chat
   chatTitle: string;
   chatIntro: string;
+  chatNotPrice: string;
   listening: string;
+  kidsQuestion: string;
+  petsQuestion: string;
+  frequencyQuestion: string;
   whenQuestion: string;
   productsQuestion: string;
   toolsQuestion: string;
@@ -113,17 +126,13 @@ export const COPY: Record<Lang, CaptureCopy> = {
   es: {
     langQuestion: '¿En qué idioma prefieres que hablemos?',
     phoneLanguageNote: (language) => `Tu teléfono está en ${language}. Por ahora hablo español e inglés.`,
-    planTitle: '¿Qué espacios vamos a ver?',
+    planTitle: 'Recorrido en video',
     planIntro:
-      'Grabas un video mientras caminas y yo te voy diciendo qué enseñar. En cada espacio miro primero qué hay y luego te guío por lo que vi.',
-    remove: (space) => `Quitar ${space}`,
-    add: (space) => `Añadir ${space}`,
-    planSummary: (_steps, _photos, minutes) =>
-      `Unos ${minutes} min de video. No tienes que pulsar nada: yo te voy diciendo qué enseñar.`,
+      'Grabas un video mientras caminas por la casa. Tú me dices por dónde empezar y a dónde ir después; en cada espacio miro primero qué hay y luego te guío. Cuando hayas enseñado todo, me lo dices.',
+    planLength: 'Cada espacio lleva un minuto o dos. No tienes que pulsar nada: yo te voy diciendo qué enseñar.',
     start: 'Empezar el recorrido',
     startShort: 'Empezar',
     opening: 'Abriendo la cámara…',
-    pickOne: 'Elige al menos un espacio.',
     replayTitle: 'Repite el mismo recorrido',
     replayIntro: (steps) =>
       `Los mismos ${steps} pasos, en el mismo orden. Te voy guiando igual que antes — así cada toma del después se compara con la misma del antes.`,
@@ -143,9 +152,18 @@ export const COPY: Record<Lang, CaptureCopy> = {
     takeNow: 'Siguiente',
     retakeThis: 'Usar esta toma',
     looking: 'Déjame ver qué hay…',
-    chooseFirst: '¿Por dónde empezamos?',
-    chooseNext: '¿A qué espacio vamos ahora?',
-    chooseHint: 'Tócalo o dímelo. Si no eliges, sigo por el primero.',
+    nameTitle: '¡Hola! ¿Cómo te llamas?',
+    nameHint: 'Dímelo o escríbelo.',
+    namePlaceholder: 'Tu nombre',
+    nameSkip: 'Prefiero no decirlo',
+    chooseFirst: '¿Por qué parte de la casa empezamos?',
+    chooseNext: '¿A dónde vamos ahora?',
+    chooseHint: 'Tócalo o dímelo.',
+    chooseFinishHint: 'Cuando hayas enseñado todo, toca «Ya es todo» o dímelo.',
+    chooseDone: 'Ya es todo',
+    chooseFilmed: 'Ya grabado:',
+    chooseFull: 'Ya no me caben más tomas en este recorrido. Si falta algún espacio, escríbelo en la nota del final.',
+    spaceLightened: (space) => `Para que quepa toda la casa, en ${space} haré menos tomas de cerca.`,
     closeWalk: 'Cerrar el recorrido',
     dontHave: 'No tengo',
     skip: 'Saltar',
@@ -180,10 +198,15 @@ export const COPY: Record<Lang, CaptureCopy> = {
     skipped: (n) => `Te saltaste ${n}:`,
     noPhotos: 'No se grabó nada. Repite el recorrido y pulsa “Siguiente” en cada paso.',
     continue: 'Continuar',
-    startOver: 'Falta un espacio entero — empezar de nuevo',
+    addSpace: 'Falta un espacio — grabarlo ahora',
+    startOver: 'Empezar de nuevo',
     chatTitle: 'Ya casi está',
-    chatIntro: 'Tres preguntas rápidas para quien vaya a limpiar. Contesta en voz alta o tocando.',
+    chatIntro: 'Unas preguntas rápidas para quien vaya a limpiar. Contesta en voz alta o tocando.',
+    chatNotPrice: 'Nada de esto cambia el precio.',
     listening: 'Te escucho',
+    kidsQuestion: '¿Viven niños en la casa?',
+    petsQuestion: '¿Tienes mascotas?',
+    frequencyQuestion: '¿Cada cuánto se limpia la casa?',
     whenQuestion: '¿Qué día te vendría bien?',
     productsQuestion: '¿Con qué productos limpiamos?',
     toolsQuestion: '¿Tienes aspiradora y trapeador que podamos usar?',
@@ -209,17 +232,13 @@ export const COPY: Record<Lang, CaptureCopy> = {
   en: {
     langQuestion: 'Which language would you like me to speak?',
     phoneLanguageNote: (language) => `Your phone is set to ${language}. For now I speak English and Spanish.`,
-    planTitle: 'Which spaces are we looking at?',
+    planTitle: 'Video walkthrough',
     planIntro:
-      'You film a video as you walk and I tell you what to show me. In each space I look first, then guide you by what I saw.',
-    remove: (space) => `Remove ${space}`,
-    add: (space) => `Add ${space}`,
-    planSummary: (_steps, _photos, minutes) =>
-      `About ${minutes} min of video. You don't have to press anything: I tell you what to show me.`,
+      'You film a video as you walk through the home. You tell me where to start and where to go next; in each space I look first, then guide you. When you have shown me everything, tell me.',
+    planLength: "Each space takes a minute or two. You don't have to press anything: I tell you what to show me.",
     start: 'Start the walkthrough',
     startShort: 'Start',
     opening: 'Opening the camera…',
-    pickOne: 'Pick at least one space.',
     replayTitle: 'Repeat the same walkthrough',
     replayIntro: (steps) =>
       `The same ${steps} steps, in the same order. I will guide you just like before — so every "after" take is compared with the same "before" one.`,
@@ -239,9 +258,18 @@ export const COPY: Record<Lang, CaptureCopy> = {
     takeNow: 'Next',
     retakeThis: 'Use this take',
     looking: 'Let me see what is here…',
-    chooseFirst: 'Where do we start?',
+    nameTitle: 'Hi! What is your name?',
+    nameHint: 'Tell me or type it.',
+    namePlaceholder: 'Your name',
+    nameSkip: 'I’d rather not say',
+    chooseFirst: 'Which part of the home do we start with?',
     chooseNext: 'Where do we go now?',
-    chooseHint: 'Tap it or tell me. If you don’t pick, I go on with the first one.',
+    chooseHint: 'Tap it or tell me.',
+    chooseFinishHint: 'When you have shown me everything, tap “That’s all” or tell me.',
+    chooseDone: 'That’s all',
+    chooseFilmed: 'Already filmed:',
+    chooseFull: 'No more takes fit in this walkthrough. If a space is missing, write it in the note at the end.',
+    spaceLightened: (space) => `So the whole home fits, I will take fewer close-ups in the ${space.toLowerCase()}.`,
     closeWalk: 'Close the walkthrough',
     dontHave: 'I don’t have one',
     skip: 'Skip',
@@ -276,10 +304,15 @@ export const COPY: Record<Lang, CaptureCopy> = {
     skipped: (n) => `You skipped ${n}:`,
     noPhotos: 'Nothing was recorded. Do the walkthrough again and press “Next” at each step.',
     continue: 'Continue',
-    startOver: 'A whole space is missing — start over',
+    addSpace: 'A space is missing — film it now',
+    startOver: 'Start over',
     chatTitle: 'Almost done',
-    chatIntro: 'Three quick questions for whoever comes to clean. Answer out loud or by tapping.',
+    chatIntro: 'A few quick questions for whoever comes to clean. Answer out loud or by tapping.',
+    chatNotPrice: 'None of this changes the price.',
     listening: 'I am listening',
+    kidsQuestion: 'Do any children live in the home?',
+    petsQuestion: 'Do you have any pets?',
+    frequencyQuestion: 'How often does the home get cleaned?',
     whenQuestion: 'What day works for you?',
     productsQuestion: 'What products should we use?',
     toolsQuestion: 'Do you have a vacuum and a mop we can use?',

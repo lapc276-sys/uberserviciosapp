@@ -1,5 +1,5 @@
 import type { RoomType } from '@/lib/vision/types';
-import { findRoom, normalize, parseNumber } from '@/lib/vision/voice-commands';
+import { findRoom, normalize } from '@/lib/vision/voice-commands';
 import type { Lang } from './lang';
 
 /**
@@ -33,6 +33,10 @@ import type { Lang } from './lang';
  * "after" pass uses: when the scout cannot look (no key, no signal, a reply
  * that names nothing useful) the walkthrough carries on with them rather than
  * stalling in somebody's kitchen.
+ *
+ * Nobody lists the home before filming it (same day, second round): the walk
+ * asks where to go after every space until the person says that is all, and
+ * each space gets its share of the frames as it is added — see openSpace.
  */
 
 /**
@@ -585,6 +589,35 @@ interface Planned {
   trimmable: boolean;
 }
 
+/** A space's steps, from its template, named and numbered. */
+function spaceSteps(template: SpaceTemplate, spaceKey: string, spaceLabel: string, spaceLabelEn: string): Planned[] {
+  return template.steps.map((step, i) => {
+    const mode = step.mode ?? 'settle';
+    return {
+      step: {
+        id: `${spaceKey}-${i}`,
+        spaceKey,
+        roomType: template.roomType,
+        spaceLabel,
+        title: step.title,
+        spoken: step.spoken,
+        after: step.after,
+        en: { ...step.en, spaceLabel: spaceLabelEn },
+        mode,
+        frames: mode === 'pan' ? (step.frames ?? 2) : 1,
+        optional: step.optional ?? false,
+      },
+      keep: mode === 'pan' || Boolean(step.core),
+      trimmable: !template.keepWhole,
+    };
+  });
+}
+
+/** Frames a list of steps produces. */
+function framesOf(list: Planned[]): number {
+  return list.reduce((sum, p) => sum + p.step.frames, 0);
+}
+
 /**
  * Expands a selection of spaces into the ordered list of instructions.
  *
@@ -612,35 +645,13 @@ export function buildPlan(selection: SpaceSelection): CapturePlan {
     for (let n = 1; n <= count; n++) {
       const spaceLabel = count > 1 ? `${template.label} ${n}` : template.label;
       const spaceLabelEn = count > 1 ? `${template.labelEn} ${n}` : template.labelEn;
-      const spaceKey = `${template.key}-${n}`;
-
-      for (const [i, step] of template.steps.entries()) {
-        const mode = step.mode ?? 'settle';
-        planned.push({
-          step: {
-            id: `${spaceKey}-${i}`,
-            spaceKey,
-            roomType: template.roomType,
-            spaceLabel,
-            title: step.title,
-            spoken: step.spoken,
-            after: step.after,
-            en: { ...step.en, spaceLabel: spaceLabelEn },
-            mode,
-            frames: mode === 'pan' ? (step.frames ?? 2) : 1,
-            optional: step.optional ?? false,
-          },
-          keep: mode === 'pan' || Boolean(step.core),
-          trimmable: !template.keepWhole,
-        });
-      }
+      planned.push(...spaceSteps(template, `${template.key}-${n}`, spaceLabel, spaceLabelEn));
     }
   }
 
   // The cap is on frames, not on steps: a pan contributes several, so counting
   // steps would let an eight-room plan sail past the limit it is meant to hold.
-  const frames = (list: Planned[]) => list.reduce((sum, p) => sum + p.step.frames, 0);
-  const fits = () => frames(planned) <= MAX_GUIDED_FRAMES;
+  const fits = () => framesOf(planned) <= MAX_GUIDED_FRAMES;
 
   if (fits()) {
     return { steps: planned.map((p) => p.step), lightened: [], droppedOptional: 0, droppedSpaces: [], tooManySpaces: false };
@@ -1074,35 +1085,117 @@ export function stepsFromSeen(
   }));
 }
 
-/**
- * Puts one space next, keeping everything else in order. What the room
- * chooser does with "¿por dónde empezamos?".
- */
-export function moveSpaceNext(steps: CaptureStep[], at: number, spaceKey: string): CaptureStep[] {
-  const done = steps.slice(0, at);
-  const rest = steps.slice(at);
-  return [...done, ...rest.filter((s) => s.spaceKey === spaceKey), ...rest.filter((s) => s.spaceKey !== spaceKey)];
-}
-
-/** The spaces still to film from `at` on, in plan order, once each. */
-export function pendingSpaces(steps: CaptureStep[], at: number): CaptureStep[] {
-  const seen = new Set<string>();
-  return steps.slice(at).filter((s) => !seen.has(s.spaceKey) && seen.add(s.spaceKey));
-}
+// ── An open walk: rooms as the person reaches them ───────────────────────────
+//
+// Owner's decision, 29 nov 2026 (second round): nobody lists the home before
+// filming it. The walk asks where to start, films that space, asks where to go
+// now, and so on until the person says "ya es todo". So the frame budget is
+// not divided up front by a plan — each space gets its share when it is
+// added, from whatever is left, and nobody knows yet how many are coming.
 
 /**
- * Which pending space a spoken answer names: "el baño", "baño dos", "kitchen".
- * Only spaces still to film can be chosen, and a number picks among spaces of
- * one kind; with none said, the first of that kind. Null when unclear.
+ * Held back while a secondary space is given its close-ups, for what the
+ * person still has to show: a bedroom keeps its full set only while this much
+ * is still free afterwards. Three spaces at sweep + one close-up — with six,
+ * a two-bed, two-bath flat with a living and a dining room ran out before the
+ * dining room. A hypothesis, named like the time constants, not a measurement.
  */
-export function spaceFromSpeech(heard: string, pending: Pick<CaptureStep, 'spaceKey' | 'roomType'>[]): string | null {
+export const OPEN_RESERVE_FRAMES = 9;
+
+/**
+ * Kept free for "¿Me salté algo? Enséñamelo" at the review. Every pointed
+ * frame is one more, and a walk that had used all 36 would have nowhere to put
+ * it: the server refuses the 37th, and with it the whole quote.
+ */
+export const POINTING_RESERVE_FRAMES = 2;
+
+/** What an open walk may spend on spaces. */
+export const OPEN_WALK_FRAMES = MAX_GUIDED_FRAMES - POINTING_RESERVE_FRAMES;
+
+/** The first free key for another space of a kind: "bathroom-2" once "bathroom-1" exists. */
+export function nextSpaceKey(taken: Pick<CaptureStep, 'spaceKey'>[], templateKey: string): { key: string; n: number } {
+  const keys = new Set(taken.map((s) => s.spaceKey));
+  let n = 1;
+  while (keys.has(`${templateKey}-${n}`)) n += 1;
+  return { key: `${templateKey}-${n}`, n };
+}
+
+export interface OpenSpace {
+  steps: CaptureStep[];
+  /** Cut down to fit what is left of the walk. Said on screen, never silently. */
+  lightened: boolean;
+}
+
+/**
+ * The steps for one more space of an open walk, cut to `framesLeft` — or null
+ * when not even its sweep fits, so the chooser can say so instead of filming
+ * a room the price will not see.
+ *
+ * buildPlan's order of sacrifice, one space at a time:
+ *
+ *   - A secondary space keeps its full set only while OPEN_RESERVE_FRAMES stay
+ *     free afterwards; otherwise its sweep and one close-up; otherwise its
+ *     sweep alone. A bedroom's sweep already shows most of what it costs.
+ *   - A kitchen or bathroom keeps everything that fits, optional shots going
+ *     first: they carry most of the labour and most of the difference
+ *     between homes.
+ *   - A closet goes whole or not at all. Closed, open, top and bottom are only
+ *     worth anything as a set.
+ */
+export function openSpace(templateKey: string, taken: Pick<CaptureStep, 'spaceKey'>[], framesLeft: number): OpenSpace | null {
+  const template = SPACE_BY_KEY.get(templateKey);
+  if (!template) return null;
+  const { key, n } = nextSpaceKey(taken, templateKey);
+  const all = spaceSteps(
+    template,
+    key,
+    n > 1 ? `${template.label} ${n}` : template.label,
+    n > 1 ? `${template.labelEn} ${n}` : template.labelEn,
+  );
+  const sweep = all.filter((p) => p.step.mode === 'pan');
+  const done = (list: Planned[]) => ({ steps: list.map((p) => p.step), lightened: list.length < all.length });
+
+  if (framesOf(sweep) > framesLeft || framesLeft <= 0) return null;
+
+  if (template.keepWhole) {
+    if (framesOf(all) <= framesLeft) return done(all);
+    // No sweep to keep: a closet is the set or nothing.
+    if (sweep.length === 0) return null;
+    const list = [...all];
+    for (let i = list.length - 1; i >= 0 && framesOf(list) > framesLeft; i--) {
+      if (list[i].step.optional) list.splice(i, 1);
+    }
+    for (let i = list.length - 1; i >= 0 && framesOf(list) > framesLeft; i--) {
+      if (list[i].step.mode !== 'pan') list.splice(i, 1);
+    }
+    return done(list);
+  }
+
+  if (framesOf(all) + OPEN_RESERVE_FRAMES <= framesLeft) return done(all);
+  const light = all.filter((p) => p.keep);
+  if (framesOf(light) <= framesLeft) return done(light);
+  return done(sweep);
+}
+
+/** Words for spaces the shared room vocabulary does not have. */
+const CLOSET_WORDS = /\b(armarios?|closets?|roperos?|despensa|alacena|wardrobe|pantry)\b/;
+const LAUNDRY_WORDS = /\b(lavadero|lavanderia|cuarto de lavado|laundry)\b/;
+
+/**
+ * Which kind of space a spoken answer names: "vamos al baño", "la cocina",
+ * "the bedroom". Null when it names none — the person is talking to someone
+ * else, or about something else.
+ *
+ * Any kind can be chosen any number of times; "baño dos" is simply the next
+ * bathroom. There is nothing to choose among, only something to add.
+ */
+export function templateFromSpeech(heard: string): string | null {
   const text = normalize(heard);
   if (!text) return null;
+  if (CLOSET_WORDS.test(text)) return 'closet';
+  if (LAUNDRY_WORDS.test(text)) return 'laundry';
   const type = findRoom(text);
   if (!type) return null;
-  const ofType = pending.filter((p) => p.roomType === type && templateKeyOf(p.spaceKey) !== 'closet');
-  if (ofType.length === 0) return null;
-  const n = parseNumber(text);
-  if (n !== null && ofType.length > 1) return ofType.find((p) => p.spaceKey.endsWith(`-${n}`))?.spaceKey ?? null;
-  return ofType[0].spaceKey;
+  if (type === 'stairs' || type === 'hallway') return 'hallway';
+  return SPACE_TEMPLATES.find((t) => t.roomType === type && t.key !== 'closet' && t.key !== 'other')?.key ?? null;
 }

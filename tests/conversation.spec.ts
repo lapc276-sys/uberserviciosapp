@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { choose, finishWalk, startWalk, walkSpaces } from './helpers/walk';
 
 /**
  * The talking parts of the walkthrough, end to end, on the customer's page.
@@ -73,23 +74,15 @@ test('answers in the rooms and the closing chat reach the price and the message'
 
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: /Usa la cámara|Use your camera/ }).click();
-  await expect(page.getByText('¿Qué espacios vamos a ver?')).toBeVisible();
+  await expect(page.getByText('Recorrido en video')).toBeVisible();
 
-  // One kitchen, so the walk is short.
-  for (const label of ['Baño', 'Sala']) {
-    await page.getByRole('button', { name: `Quitar ${label}` }).click();
-  }
-  await page.getByRole('button', { name: /Empezar el recorrido/ }).click();
+  // Hello, with a name; then one kitchen, so the walk is short.
+  await startWalk(page, { name: 'Ana' });
+  await choose(page, 'Cocina');
 
   // Shoot until the room's questions come up as the kitchen is left.
   const questions = page.getByText(/Antes de seguir/);
-  const deadline = Date.now() + 200_000;
-  while (!(await questions.isVisible().catch(() => false))) {
-    if (Date.now() > deadline) throw new Error('the room questions never appeared');
-    const shoot = page.getByRole('button', { name: /^Siguiente/ });
-    if (await shoot.isVisible().catch(() => false)) await shoot.click({ timeout: 5000 }).catch(() => {});
-    await page.waitForTimeout(300);
-  }
+  await walkSpaces(page, [], { until: questions });
 
   // The room's remark is on the card — the bot says it before the first question.
   await expect(page.getByText(REMARK)).toBeVisible();
@@ -103,11 +96,18 @@ test('answers in the rooms and the closing chat reach the price and the message'
   await page.getByRole('button', { name: 'Sí', exact: true }).nth(1).click();
   await page.getByRole('button', { name: /^Seguir/ }).click();
 
+  // Asked where to go now; that was everything.
+  await finishWalk(page);
   await expect(page.getByText('¿Está todo?')).toBeVisible();
   await page.getByRole('button', { name: /^Continuar/ }).click();
 
-  // The closing chat.
+  // The closing chat: the home first, then the visit — and it says none of it
+  // changes the price.
   await expect(page.getByText('Ya casi está')).toBeVisible();
+  await expect(page.getByText(/Nada de esto cambia el precio/)).toBeVisible();
+  await page.getByRole('button', { name: 'No hay niños', exact: true }).click();
+  await page.getByRole('button', { name: 'Perro', exact: true }).click();
+  await page.getByRole('button', { name: 'Hace tiempo que no', exact: true }).click();
   await page.getByRole('button', { name: 'Esta semana', exact: true }).click();
   await page.getByRole('button', { name: 'Por la mañana', exact: true }).click();
   await page.getByRole('button', { name: 'Ecológicos', exact: true }).click();
@@ -125,16 +125,27 @@ test('answers in the rooms and the closing chat reach the price and the message'
   expect(sent.depthChoices).toEqual({ 'kitchen:oven': 'deep' });
   // "Ecológicos" reaches the crew plan.
   expect(sent.products).toBe('eco');
+  // Who the customer is, and who lives there, never reaches the model or the
+  // price. (Frames left out of the search: base64 spells "Ana" by chance.)
+  const { frames: _frames, ...words } = sent;
+  const toModel = JSON.stringify(words);
+  for (const personal of ['Ana', 'perro', 'Mascotas', 'Niños', 'hace tiempo']) {
+    expect(toModel).not.toContain(personal);
+  }
 
   // And everything said reaches the owner, when there is a WhatsApp to send to.
   // The booking button specifically — the page header has WhatsApp links too.
   const book = page.getByRole('link', { name: /Agendar por WhatsApp|Book on WhatsApp/ });
   if (await book.count()) {
     const message = decodeURIComponent((await book.getAttribute('href')) ?? '');
+    expect(message).toContain('soy Ana');
     expect(message).toContain('Cocina');
     expect(message).toContain('esta semana, por la mañana');
     expect(message).toContain('ecológicos');
     expect(message).toContain('gabinete o cajón roto (Cocina)');
+    expect(message).toContain('Niños en casa: no.');
+    expect(message).toContain('Mascotas: perro.');
+    expect(message).toContain('Cada cuánto se limpia: hace tiempo que no.');
     // The questionnaire's untouched defaults must not describe a filmed home.
     expect(message).not.toContain('1 hab y 1 baño');
   }

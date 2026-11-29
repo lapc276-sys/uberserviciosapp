@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { choose, finishWalk, walkSpaces } from './helpers/walk';
 
 /**
  * The walkthrough on an English phone, and the language switch on a Spanish one.
@@ -55,24 +56,21 @@ test.describe('on an English phone', () => {
     });
 
     await page.goto('/quote/video', { waitUntil: 'domcontentloaded' });
-    await expect(page.getByText('Which spaces are we looking at?')).toBeVisible();
+    await expect(page.getByText('Video walkthrough')).toBeVisible();
     await expect(page.getByRole('button', { name: 'English' })).toHaveAttribute('aria-pressed', 'true');
 
-    for (const label of ['Bathroom', 'Living room']) {
-      await page.getByRole('button', { name: `Remove ${label}` }).click();
-    }
+    // The greeting and the chooser speak English too.
     await page.getByRole('button', { name: /Start the walkthrough/ }).click();
+    await expect(page.getByText('Hi! What is your name?')).toBeVisible();
+    await page.getByTestId('hello').getByRole('textbox').fill('John');
+    await page.getByTestId('hello').getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(page.getByText('Which part of the home do we start with?')).toBeVisible();
+    await choose(page, 'Kitchen');
     await expect(page.getByText(/Stand in the doorway and slowly sweep across the kitchen/)).toBeVisible();
 
     // Shoot until the kitchen's question comes up.
     const card = page.getByText(/Before we move on/);
-    const deadline = Date.now() + 200_000;
-    while (!(await card.isVisible().catch(() => false))) {
-      if (Date.now() > deadline) throw new Error('the room question never appeared');
-      const shoot = page.getByRole('button', { name: /^Next/ });
-      if (await shoot.isVisible().catch(() => false)) await shoot.click({ timeout: 5000 }).catch(() => {});
-      await page.waitForTimeout(300);
-    }
+    await walkSpaces(page, [], { lang: 'en', until: card });
 
     expect(scoutLang).toBe('en');
     await expect(page.getByText(/The kitchen looks really nice/)).toBeVisible();
@@ -80,6 +78,8 @@ test.describe('on an English phone', () => {
     await page.getByRole('button', { name: 'Yes', exact: true }).click();
     await page.getByRole('button', { name: /^Continue/ }).click();
 
+    await expect(page.getByText('Where do we go now?')).toBeVisible();
+    await finishWalk(page, 'en');
     await expect(page.getByText('Is that everything?')).toBeVisible();
     // Captions stay Spanish for the model, whatever the walk was in.
     await page.getByRole('button', { name: /^Continue/ }).click();
@@ -93,11 +93,11 @@ test.describe('on an English phone', () => {
 
 test('a Spanish phone can switch the walkthrough to English', async ({ page }) => {
   await page.goto('/quote/video', { waitUntil: 'domcontentloaded' });
-  await expect(page.getByText('¿Qué espacios vamos a ver?')).toBeVisible();
+  await expect(page.getByText('Recorrido en video')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Español' })).toHaveAttribute('aria-pressed', 'true');
 
   await page.getByRole('button', { name: 'English' }).click();
-  await expect(page.getByText('Which spaces are we looking at?')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Remove Kitchen' })).toBeVisible();
+  await expect(page.getByText('Video walkthrough')).toBeVisible();
+  await expect(page.getByText(/You tell me where to start/)).toBeVisible();
   await expect(page.getByRole('button', { name: /Start the walkthrough/ })).toBeVisible();
 });

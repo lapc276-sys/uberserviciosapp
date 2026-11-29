@@ -2,16 +2,28 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildPlan,
-  moveSpaceNext,
-  pendingSpaces,
-  spaceFromSpeech,
+  nextSpaceKey,
+  openSpace,
+  planFrameCount,
   stepsFromSeen,
   captionFor,
+  templateFromSpeech,
+  MAX_GUIDED_FRAMES,
+  OPEN_RESERVE_FRAMES,
+  OPEN_WALK_FRAMES,
+  SPACE_TEMPLATES,
   type CaptureStep,
 } from '../lib/capture/guide';
-import { theSpace } from '../lib/capture/roomcheck';
 import { coerceScout } from '../lib/vision/scout';
-import { COMMANDS, SAY_CHOOSE, parseYesNo, wantsToContinue } from '../lib/capture/conversation';
+import {
+  COMMANDS,
+  SAY_CHAT,
+  SAY_CHOOSE,
+  parseName,
+  parseYesNo,
+  wantsToContinue,
+  wantsToFinishWalk,
+} from '../lib/capture/conversation';
 import { normalize } from '../lib/vision/voice-commands';
 
 /** The pan of a space, as the plan builds it. */
@@ -73,66 +85,135 @@ test('a look that found nothing to guide by, or a space with its own order, keep
   assert.equal(stepsFromSeen(closet, [seen('closet', 1)], 4), null);
 });
 
-test('the room chooser moves one space next and keeps the rest in order', () => {
-  const plan = buildPlan({ kitchen: 1, bathroom: 2, living_room: 1 }).steps;
-  assert.deepEqual(
-    pendingSpaces(plan, 0).map((s) => s.spaceKey),
-    ['kitchen-1', 'bathroom-1', 'bathroom-2', 'living_room-1'],
-  );
-  const moved = moveSpaceNext(plan, 0, 'living_room-1');
-  assert.equal(moved.length, plan.length);
-  assert.deepEqual(
-    pendingSpaces(moved, 0).map((s) => s.spaceKey),
-    ['living_room-1', 'kitchen-1', 'bathroom-1', 'bathroom-2'],
-  );
-  // Steps of a space stay together and in their own order.
-  const living = moved.filter((s) => s.spaceKey === 'living_room-1').map((s) => s.id);
-  assert.deepEqual(living, plan.filter((s) => s.spaceKey === 'living_room-1').map((s) => s.id));
-  // Already-filmed steps are never moved.
-  const firstKitchen = plan.filter((s) => s.spaceKey === 'kitchen-1').length;
-  const later = moveSpaceNext(plan, firstKitchen, 'bathroom-2');
-  assert.deepEqual(later.slice(0, firstKitchen), plan.slice(0, firstKitchen));
-  assert.equal(later[firstKitchen].spaceKey, 'bathroom-2');
+// ── The open walk: spaces added as the person reaches them ─────────────────
+
+/** Adds spaces one after another the way the chooser does, until one does not fit. */
+function walk(kinds: string[]): { steps: CaptureStep[]; added: string[]; refused: string[]; lightened: string[] } {
+  let steps: CaptureStep[] = [];
+  const added: string[] = [];
+  const refused: string[] = [];
+  const lightened: string[] = [];
+  for (const kind of kinds) {
+    const space = openSpace(kind, steps, OPEN_WALK_FRAMES - planFrameCount(steps));
+    if (!space) {
+      refused.push(kind);
+      continue;
+    }
+    steps = [...steps, ...space.steps];
+    added.push(space.steps[0].spaceKey);
+    if (space.lightened) lightened.push(space.steps[0].spaceKey);
+  }
+  return { steps, added, refused, lightened };
+}
+
+test('an open walk numbers a second space of a kind, and names it so', () => {
+  const { steps, added } = walk(['kitchen', 'bathroom', 'bathroom']);
+  assert.deepEqual(added, ['kitchen-1', 'bathroom-1', 'bathroom-2']);
+  assert.equal(steps.find((s) => s.spaceKey === 'bathroom-1')?.spaceLabel, 'Baño');
+  assert.equal(steps.find((s) => s.spaceKey === 'bathroom-2')?.spaceLabel, 'Baño 2');
+  assert.equal(steps.find((s) => s.spaceKey === 'bathroom-2')?.en.spaceLabel, 'Bathroom 2');
+  // A removed space frees its number for the next one.
+  assert.equal(nextSpaceKey([{ spaceKey: 'bathroom-2' }], 'bathroom').key, 'bathroom-1');
 });
 
-test('a spoken room picks a space still to film', () => {
-  const plan = buildPlan({ kitchen: 1, bathroom: 2, living_room: 1 }).steps;
-  const pending = pendingSpaces(plan, 0);
-  assert.equal(spaceFromSpeech('vamos al baño', pending), 'bathroom-1');
-  assert.equal(spaceFromSpeech('el baño dos', pending), 'bathroom-2');
-  assert.equal(spaceFromSpeech('la sala', pending), 'living_room-1');
-  assert.equal(spaceFromSpeech('kitchen', pending), 'kitchen-1');
-  assert.equal(spaceFromSpeech('no sé', pending), null);
-  const withoutKitchen = pending.filter((s) => s.spaceKey !== 'kitchen-1');
-  assert.equal(spaceFromSpeech('la cocina', withoutKitchen), null, 'a room already filmed cannot be chosen');
+test('a typical home fits whole, and the walk never passes the frame budget', () => {
+  const home = walk(['kitchen', 'bathroom', 'bathroom', 'bedroom', 'bedroom', 'living_room', 'dining_room']);
+  assert.deepEqual(home.refused, []);
+  assert.ok(planFrameCount(home.steps) <= OPEN_WALK_FRAMES);
+  // Kitchens and bathrooms keep every shot; what gives is the later bedrooms and the dining room.
+  assert.ok(!home.lightened.some((k) => k.startsWith('kitchen') || k.startsWith('bathroom')), home.lightened.join());
+  // Every space added keeps its sweep: the one frame of the whole room.
+  for (const key of home.added) {
+    assert.ok(home.steps.some((s) => s.spaceKey === key && s.mode === 'pan'), `${key} lost its sweep`);
+  }
+
+  // Keep adding rooms: they get lighter, then stop — and the budget holds throughout.
+  const big = walk([...Array(20)].map((_, i) => SPACE_TEMPLATES[i % SPACE_TEMPLATES.length].key));
+  assert.ok(planFrameCount(big.steps) <= OPEN_WALK_FRAMES);
+  assert.ok(big.refused.length > 0, 'a walk that never says no has no budget');
+  // Room is left for "¿me salté algo?" at the review.
+  assert.ok(OPEN_WALK_FRAMES < MAX_GUIDED_FRAMES);
 });
 
-test('the chooser never says a room, so the phone cannot choose by hearing itself', () => {
-  const plan = buildPlan({ kitchen: 1, bathroom: 2, living_room: 1, bedroom: 2, dining_room: 1, laundry: 1, office: 1 }).steps;
-  const pending = pendingSpaces(plan, 0);
+test('a bedroom gives way to what is still to come; a kitchen and a closet do not halve', () => {
+  // Plenty left: the whole set.
+  assert.equal(openSpace('bedroom', [], 30)?.lightened, false);
+  // Not enough to keep the reserve afterwards: sweep and one close-up.
+  const tight = openSpace('bedroom', [], 5 + OPEN_RESERVE_FRAMES - 1);
+  assert.equal(tight?.lightened, true);
+  assert.equal(tight?.steps.filter((s) => s.mode !== 'pan').length, 1);
+  // Only the sweep left.
+  const sweep = openSpace('bedroom', [], 2);
+  assert.deepEqual(sweep?.steps.map((s) => s.mode), ['pan']);
+  // Not even that.
+  assert.equal(openSpace('bedroom', [], 1), null);
+
+  // A kitchen short of frames drops optional shots, and only as many as it must.
+  const whole = openSpace('kitchen', [], 99)!;
+  const kitchen = openSpace('kitchen', [], 8)!;
+  const required = (list: CaptureStep[]) => list.filter((s) => s.mode !== 'pan' && !s.optional).length;
+  assert.equal(kitchen.lightened, true);
+  assert.equal(planFrameCount(kitchen.steps), 8);
+  assert.equal(required(kitchen.steps), required(whole.steps), 'optional shots go first');
+  assert.equal(kitchen.steps[0].mode, 'pan');
+
+  // A closet is closed, open, top and bottom — or nothing.
+  assert.equal(openSpace('closet', [], 3), null);
+  assert.equal(openSpace('closet', [], 4)?.steps.length, 4);
+});
+
+test('a spoken room names a kind of space, any number of times', () => {
+  assert.equal(templateFromSpeech('vamos al baño'), 'bathroom');
+  assert.equal(templateFromSpeech('el baño dos'), 'bathroom');
+  assert.equal(templateFromSpeech('la cocina'), 'kitchen');
+  assert.equal(templateFromSpeech('the bedroom'), 'bedroom');
+  assert.equal(templateFromSpeech('la sala'), 'living_room');
+  assert.equal(templateFromSpeech('el clóset del pasillo'), 'closet');
+  assert.equal(templateFromSpeech('el cuarto de lavado'), 'laundry');
+  assert.equal(templateFromSpeech('el lavadero'), 'laundry');
+  assert.equal(templateFromSpeech('las escaleras'), 'hallway');
+  assert.equal(templateFromSpeech('no sé'), null);
+  assert.equal(templateFromSpeech('espera un momento'), null);
+});
+
+test('"ya es todo" ends the walk; nothing the bot says does', () => {
+  for (const said of ['ya es todo', 'Eso es todo', 'ya está todo', 'nada más', "that's all", 'that is it', 'nothing else']) {
+    assert.equal(wantsToFinishWalk(said), true, said);
+  }
+  for (const said of ['la cocina', 'todavía no', 'falta el baño', 'terminamos aquí']) {
+    assert.equal(wantsToFinishWalk(said), false, said);
+  }
+});
+
+test('the walk understands a name, and never its own question as one', () => {
+  assert.equal(parseName('Me llamo Ana'), 'Ana');
+  assert.equal(parseName('soy josé de la cruz'), 'José de la Cruz');
+  assert.equal(parseName('Ana María'), 'Ana María');
+  assert.equal(parseName('Hola, soy Luis'), 'Luis');
+  assert.equal(parseName('my name is John'), 'John');
+  assert.equal(parseName("I'm Maria"), 'Maria');
+  for (const said of ['¿Cómo te llamas?', 'cómo te llamas', 'what is your name', 'me llamo', 'hola', 'no', 'sí', 'la cocina',
+    'prefiero no decirlo', 'no sé', 'soy de Brooklyn', 'uno dos tres cuatro cinco']) {
+    assert.equal(parseName(said), null, said);
+  }
+});
+
+test('nothing said while asking where to go names a room or ends the walk', () => {
   for (const lang of ['es', 'en'] as const) {
-    for (const line of [SAY_CHOOSE[lang].first, SAY_CHOOSE[lang].next, SAY_CHOOSE[lang].looking]) {
-      assert.equal(spaceFromSpeech(line, pending), null, line);
+    const say = SAY_CHOOSE[lang];
+    const lines = [say.askName, say.greet(null), say.greet('Ana'), say.next, say.more, say.looking, SAY_CHAT[lang].done];
+    for (const line of lines) {
+      assert.equal(templateFromSpeech(line), null, `${line} would add a room`);
+      assert.equal(wantsToFinishWalk(line), false, `${line} would end the walk`);
       assert.equal(parseYesNo(line), null, line);
       assert.equal(wantsToContinue(line), false, line);
       const words = normalize(line).split(' ');
       assert.ok(!COMMANDS[lang].capture.some((w) => words.includes(w)), `${line} would take a shot`);
       assert.ok(!COMMANDS[lang].skip.some((w) => normalize(line).includes(w)), `${line} would skip`);
     }
-  }
-});
-
-test('"vamos con…" after an unanswered chooser holds no camera command', () => {
-  // Said at the start of the next instruction, where "listo" shoots and
-  // "saltar" skips.
-  const plan = buildPlan({ kitchen: 1, bathroom: 2, living_room: 1, bedroom: 2, dining_room: 1, laundry: 1, office: 1 }).steps;
-  for (const lang of ['es', 'en'] as const) {
-    for (const space of pendingSpaces(plan, 0)) {
-      const label = lang === 'en' ? space.en.spaceLabel : space.spaceLabel;
-      const line = SAY_CHOOSE[lang].starting(theSpace(space.roomType, label, lang));
-      const text = normalize(line);
-      assert.ok(!COMMANDS[lang].capture.some((w) => text.split(' ').includes(w)), `${line} would take a shot`);
-      assert.ok(!COMMANDS[lang].skip.some((w) => text.includes(w)), `${line} would skip`);
+    // The question about the name, heard back whole or in part, is no name.
+    for (const part of [say.askName, ...say.askName.split(/[!?¿¡,.]/)]) {
+      assert.equal(parseName(part), null, part);
     }
   }
 });

@@ -588,6 +588,7 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
               <>
                 <GuidedCapture
                   serviceSlug={serviceSlug}
+                  greet={false}
                   onPlan={setCapturePlan}
                   onComplete={({ frames, captions }) => analyzeFrames(frames, 'before', captions)}
                   fallback={

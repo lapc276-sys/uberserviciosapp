@@ -81,6 +81,8 @@ export function HostedQuote({
    * lead, so the company reads it before calling instead of asking again.
    */
   const [walkNotes, setWalkNotes] = useState<string | undefined>();
+  /** The name given at the walkthrough's greeting, so the form does not ask twice. */
+  const [walkName, setWalkName] = useState<string | undefined>();
   const [error, setError] = useState('');
 
   const busy = stage === 'reading' || stage === 'analyzing' || stage === 'sending';
@@ -90,12 +92,13 @@ export function HostedQuote({
     frames: string[],
     captions: string[] | undefined,
     service: string,
-    walk?: Pick<GuidedResult, 'focus' | 'depthChoices' | 'visit' | 'notes'>,
+    walk?: Pick<GuidedResult, 'focus' | 'depthChoices' | 'visit' | 'notes' | 'name'>,
   ) {
     setError('');
     setQuote(null);
     setServiceSlug(service);
     setWalkNotes(walk?.notes);
+    setWalkName(walk?.name);
 
     try {
       setStage('analyzing');
@@ -351,7 +354,7 @@ export function HostedQuote({
                 Lo que nos contaste en el recorrido: {walkNotes}
               </p>
             )}
-            <input name="name" required placeholder="Tu nombre" className={inputClass} />
+            <input name="name" required placeholder="Tu nombre" defaultValue={walkName} className={inputClass} />
             <input name="phone" type="tel" placeholder="Teléfono" className={inputClass} />
             <input name="email" type="email" placeholder="Email" className={inputClass} />
             <input name="address" placeholder="Dirección" className={inputClass} />

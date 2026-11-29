@@ -1,12 +1,15 @@
 import { test, expect, type Page } from '@playwright/test';
+import { choose, finishWalk, startWalk, walkSpaces } from './helpers/walk';
 
 /**
- * The walkthrough as a video, led by what it sees (owner's decision, 29 nov
+ * The walkthrough as a video, led by what it sees (owner's decisions, 29 nov
  * 2026):
  *
  *   - the camera fills the phone from the moment it opens, with a REC counter,
  *     and nobody scrolls to find it;
- *   - the person chooses where to start;
+ *   - it says hello, asks the person's name, and asks where to start;
+ *   - nobody lists the home first: after each space it asks where to go now,
+ *     until the person says that is all;
  *   - each room is looked at first and guided only through what was seen, in
  *     the order it sits along the sweep, floor last;
  *   - the camera button is at the top of the home page.
@@ -57,27 +60,31 @@ async function next(page: Page, instruction: string) {
   await page.getByRole('button', { name: /^Siguiente/ }).click();
 }
 
-test('the person chooses where to start, and a room is guided only through what was seen', async ({ page }) => {
-  test.setTimeout(240_000);
-  const payload = await interceptAnalyze(page);
+async function stubScout(page: Page, bathroom: object = BATHROOM) {
   await page.route('**/api/vision/scout', (route) => {
     const body = JSON.parse(route.request().postData() ?? '{}');
     return route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify(body.roomType === 'bathroom' ? BATHROOM : SILENT),
+      body: JSON.stringify(body.roomType === 'bathroom' ? bathroom : SILENT),
     });
   });
+}
+
+test('the person chooses where to start, and a room is guided only through what was seen', async ({ page }) => {
+  test.setTimeout(240_000);
+  const payload = await interceptAnalyze(page);
+  await stubScout(page);
 
   await page.goto('/quote/video', { waitUntil: 'domcontentloaded' });
-  await expect(page.getByText('¿Qué espacios vamos a ver?')).toBeVisible();
-  await page.getByRole('button', { name: 'Quitar Sala' }).click();
-  await page.getByRole('button', { name: /Empezar el recorrido/ }).click();
+  await expect(page.getByText('Recorrido en video')).toBeVisible();
+  await startWalk(page);
 
-  // Asked, not assumed: the kitchen is first in the plan, the person starts in the bathroom.
+  // Asked, not assumed: nothing is filmed until the person says where.
   const chooser = page.getByTestId('choose-space');
-  await expect(chooser).toContainText('¿Por dónde empezamos?');
-  await chooser.getByRole('button', { name: 'Baño', exact: true }).click();
+  await expect(chooser).toContainText('¿Por qué parte de la casa empezamos?');
+  await expect(chooser.getByRole('button', { name: 'Ya es todo' })).toHaveCount(0);
+  await choose(page, 'Baño');
 
   // Looked at first…
   await next(page, 'Desde la puerta, haz un paneo lento de todo el baño.');
@@ -87,18 +94,14 @@ test('the person chooses where to start, and a room is guided only through what 
   await next(page, 'Enfoca el inodoro de cerca, por dentro y por detrás.');
   await next(page, 'Por último, enfoca el suelo y las esquinas.');
 
-  // One space left: no question, straight on. The kitchen's look named
-  // nothing, so it keeps the fixed script.
+  // Where now? The kitchen. Its look named nothing, so it keeps the fixed script.
+  await expect(chooser).toContainText('¿A dónde vamos ahora?');
+  await expect(chooser).toContainText('Ya grabado: Baño');
+  await choose(page, 'Cocina');
   await next(page, 'Ponte en la puerta y haz un paneo lento de la cocina, de izquierda a derecha.');
   await expect(page.getByText('Ahora enfoca las encimeras y todo lo que haya encima.', { exact: true })).toBeVisible({ timeout: 20_000 });
 
-  const deadline = Date.now() + 150_000;
-  while (!(await page.getByText('¿Está todo?').isVisible().catch(() => false))) {
-    if (Date.now() > deadline) throw new Error('never reached the review');
-    const shoot = page.getByRole('button', { name: /^Siguiente/ });
-    if (await shoot.isVisible().catch(() => false)) await shoot.click({ timeout: 5000 }).catch(() => {});
-    await page.waitForTimeout(300);
-  }
+  await walkSpaces(page, []);
   await page.getByRole('button', { name: /^Continuar/ }).click();
   await expect.poll(() => payload()?.frames.length ?? 0, { timeout: 20_000 }).toBeGreaterThan(0);
 
@@ -111,30 +114,138 @@ test('the person chooses where to start, and a room is guided only through what 
   expect(captions.some((c) => c.startsWith('[kitchen-1]'))).toBe(true);
 });
 
-test('the remark about a room waits for the next one, and never rides on "where now?"', async ({ page }) => {
-  test.setTimeout(120_000);
-  await page.route('**/api/vision/scout', (route) => {
-    const body = JSON.parse(route.request().postData() ?? '{}');
-    const reply = body.roomType === 'bathroom' ? { ...BATHROOM, remark: 'El baño se ve muy bien.' } : SILENT;
-    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(reply) });
-  });
+test('the walk goes on until "ya es todo", and a missing space is added from the review', async ({ page }) => {
+  test.setTimeout(300_000);
+  const payload = await interceptAnalyze(page);
+  await stubScout(page, SILENT);
 
   await page.goto('/quote/video', { waitUntil: 'domcontentloaded' });
-  await expect(page.getByText('¿Qué espacios vamos a ver?')).toBeVisible();
+  await startWalk(page, { name: 'Ana' });
+
+  // The same kind twice is two spaces, numbered.
+  await choose(page, 'Baño');
+  await walkSpaces(page, [], { until: page.getByTestId('choose-space') });
+  await choose(page, 'Baño');
+  await expect(page.getByText(/^Baño 2 · 1 de/)).toBeVisible();
+  await walkSpaces(page, []);
+
+  // "Ya es todo" came before the kitchen: added from the review, keeping both bathrooms.
+  await expect(page.getByText('Baño 2', { exact: false }).first()).toBeVisible();
+  await page.getByRole('button', { name: /Falta un espacio/ }).click();
+  await expect(page.getByTestId('choose-space')).toContainText('¿A dónde vamos ahora?');
+  await walkSpaces(page, ['Cocina']);
+
+  await page.getByRole('button', { name: /^Continuar/ }).click();
+  await expect.poll(() => payload()?.frames.length ?? 0, { timeout: 20_000 }).toBeGreaterThan(0);
+  const spaces = new Set(payload()!.captions!.map((c) => c.match(/^\[([^\]]+)\]/)?.[1]));
+  expect([...spaces]).toEqual(['bathroom-1', 'bathroom-2', 'kitchen-1']);
+});
+
+/** Speech both ways, headless: a recogniser fed by __say(), and a speaker that writes down what it says. */
+async function fakeSpeech(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    const live: { started?: boolean; onresult?: (e: unknown) => void }[] = [];
+    w.SpeechRecognition = class {
+      started = false;
+      continuous = false;
+      interimResults = false;
+      lang = '';
+      onresult?: (e: unknown) => void;
+      onend?: () => void;
+      onerror?: () => void;
+      constructor() {
+        live.push(this);
+      }
+      start() {
+        this.started = true;
+      }
+      stop() {
+        this.started = false;
+      }
+      abort() {
+        this.started = false;
+      }
+    };
+    w.__say = (text: string) => {
+      const r = live.filter((x) => x.started).pop();
+      const result = Object.assign([{ transcript: text }], { isFinal: true });
+      r?.onresult?.({ resultIndex: 0, results: [result] });
+    };
+    const spoken: string[] = [];
+    w.__spoken = spoken;
+    Object.defineProperty(window, 'speechSynthesis', {
+      configurable: true,
+      value: {
+        speak: (u: { text: string; onend?: () => void }) => {
+          spoken.push(u.text);
+          u.onend?.();
+        },
+        cancel() {},
+        getVoices: () => [],
+        speaking: false,
+        pending: false,
+      },
+    });
+  });
+}
+
+test('the walk can be driven by voice: a name, a room, and "ya es todo"', async ({ page }) => {
+  test.setTimeout(180_000);
+  await fakeSpeech(page);
+  await stubScout(page, SILENT);
+  await interceptAnalyze(page);
+  const say = (text: string) => page.evaluate((t) => (window as unknown as { __say: (s: string) => void }).__say(t), text);
+  const spoken = () => page.evaluate(() => [...(window as unknown as { __spoken: string[] }).__spoken]);
+
+  await page.goto('/quote/video', { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: /Empezar el recorrido/ }).click();
-  await page.getByTestId('choose-space').getByRole('button', { name: 'Baño', exact: true }).click();
+  await expect(page.getByTestId('hello')).toBeVisible();
+
+  // Each answer is repeated until it lands: what is heard while the phone is
+  // still asking does not count, by design.
+  await expect(async () => {
+    await say('me llamo Ana');
+    await expect(page.getByTestId('choose-space')).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 30_000 });
+  await expect.poll(spoken).toContainEqual(expect.stringContaining('Hola, Ana. Empezamos cuando quieras.'));
+
+  await expect(async () => {
+    await say('vamos a la cocina');
+    await expect(page.getByText(/haz un paneo lento de la cocina/)).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 30_000 });
+
+  await walkSpaces(page, [], { until: page.getByTestId('choose-space') });
+  await expect(async () => {
+    await say('ya es todo');
+    await expect(page.getByText('¿Está todo?', { exact: true })).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 30_000 });
+
+  // Nothing said while the chooser was listening named a room.
+  const asked = (await spoken()).filter((line) => /empezamos cuando|vamos ahora/i.test(line));
+  expect(asked.length).toBeGreaterThanOrEqual(2);
+  for (const line of asked) expect(line).not.toMatch(/cocina|baño|sala|habitaci|comedor/i);
+});
+
+test('the remark about a room waits for the next one, and never rides on "where now?"', async ({ page }) => {
+  test.setTimeout(120_000);
+  await stubScout(page, { ...BATHROOM, remark: 'El baño se ve muy bien.' });
+
+  await page.goto('/quote/video', { waitUntil: 'domcontentloaded' });
+  await startWalk(page);
+  await choose(page, 'Baño');
 
   await next(page, 'Desde la puerta, haz un paneo lento de todo el baño.');
   await next(page, 'Apunta al lavamanos y al espejo.');
   await next(page, 'Enfoca el inodoro de cerca, por dentro y por detrás.');
   await next(page, 'Por último, enfoca el suelo y las esquinas.');
 
-  // Two spaces left, so it asks, and only asks: the remark names the
-  // bathroom, and heard back here it would choose a room.
+  // It asks, and only asks: the remark names the bathroom, and heard back
+  // here it would add a second one.
   const chooser = page.getByTestId('choose-space');
-  await expect(chooser).toContainText('¿A qué espacio vamos ahora?');
+  await expect(chooser).toContainText('¿A dónde vamos ahora?');
   await expect(page.getByText('El baño se ve muy bien.', { exact: false })).toHaveCount(0);
-  await chooser.getByRole('button', { name: 'Sala', exact: true }).click();
+  await choose(page, 'Sala');
 
   // The remark opens the next room instead.
   await expect(page.getByTestId('walkthrough')).toContainText('El baño se ve muy bien.');
@@ -142,12 +253,13 @@ test('the remark about a room waits for the next one, and never rides on "where 
 
 test('the camera fills the screen, counts like a video, and closes back to the start', async ({ page }) => {
   await page.goto('/quote/video', { waitUntil: 'domcontentloaded' });
-  await expect(page.getByText('¿Qué espacios vamos a ver?')).toBeVisible();
-  for (const label of ['Baño', 'Sala']) await page.getByRole('button', { name: `Quitar ${label}` }).click();
+  await expect(page.getByText('Recorrido en video')).toBeVisible();
   await page.getByRole('button', { name: /Empezar el recorrido/ }).click();
 
   const walk = page.getByTestId('walkthrough');
   await expect(walk).toBeVisible();
+  // Hello first, over the camera.
+  await expect(page.getByTestId('hello')).toContainText('¿Cómo te llamas?');
   const viewport = page.viewportSize()!;
   const box = (await walk.locator('video').boundingBox())!;
   // The viewfinder is on the screen as it opens: no scrolling to find it.
@@ -161,13 +273,13 @@ test('the camera fills the screen, counts like a video, and closes back to the s
 
   await page.getByRole('button', { name: 'Cerrar el recorrido' }).first().click();
   await expect(walk).toHaveCount(0);
-  await expect(page.getByText('¿Qué espacios vamos a ver?')).toBeVisible();
+  await expect(page.getByText('Recorrido en video')).toBeVisible();
 });
 
 test('the camera is at the top of the home page, and opens the walkthrough straight away', async ({ page }) => {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await page.getByRole('link', { name: /Precio más exacto con la cámara/ }).click();
-  await expect(page.getByText('¿Qué espacios vamos a ver?')).toBeVisible();
+  await expect(page.getByText('Recorrido en video')).toBeVisible();
 
   // Back to the form: the camera is above the size questions, not under them.
   await page.getByRole('button', { name: /Volver al formulario/ }).click();
