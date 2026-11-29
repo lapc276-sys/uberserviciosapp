@@ -2,6 +2,7 @@ import {
   ROOM_TYPES,
   SOIL_DIMENSIONS,
   EMPTY_SOIL,
+  type AnalysisProvenance,
   type AnalyzerInput,
   type RawRoomObservation,
   type RoomType,
@@ -13,6 +14,7 @@ import { OBJECT_TIME_COST } from './model';
 import { MATERIALS, knownMaterials } from './materials';
 import { coerceTidying } from './tidying';
 import { damagePromptSection, knownDamage } from './damage';
+import { ESTIMATE_VERSION, buildCommit, engineVersion, frameStats, noteServedModel, shortHash } from './provenance';
 
 /**
  * Vision backends.
@@ -82,6 +84,38 @@ Respond ONLY with JSON matching:
 {"rooms":[{"type":"kitchen","confidence":0.0-1.0,"objects":[{"name":"oven","count":1,"confidence":0.0-1.0}],"materials":[{"name":"natural_stone","confidence":0.0-1.0}],"tidying":{"toClear":0,"elsewhere":0,"dishes":0},"damage":[{"kind":"cabinet","confidence":0.0-1.0}],"soil":{"dust":0,"grease":0,"stains":0,"clutter":0,"hair":0,"trash":0,"mold":0},"notes":"short observation"}],"warnings":["..."]}
 
 Valid room types: ${ROOM_TYPES.join(', ')}, and "none" for frames that show no room of a home or office.`;
+
+/**
+ * The rest of what the model is told, as templates rather than inline
+ * strings, so that all of it — not just the system prompt — is covered by
+ * PROMPT_VERSION. A reworded instruction changes answers as surely as a
+ * reworded rubric does.
+ */
+const INSTRUCTIONS = {
+  guided:
+    'Analyze these {n} captioned frames from a guided walkthrough. The captions were recorded as each shot was taken: trust them for which frames are one space, and the pictures for what is in it.',
+  unguided: 'Analyze these {n} frames from a property walkthrough.',
+  focus:
+    'The customer asked for attention on: "{focus}". Look there carefully. Score what you actually see — their description is a hint about where to look, not a claim to accept.',
+  frame: 'Frame {i} — {caption}',
+} as const;
+
+/** Fills the placeholders of a template once; a value containing "{n}" stays as typed. */
+function fill(template: string, values: Record<string, string | number>): string {
+  return template.replace(/\{(\w+)\}/g, (_, key: string) => String(values[key] ?? ''));
+}
+
+/** Everything the model is told, as one id. Stored with every analysis. */
+export const PROMPT_VERSION = shortHash({ system: SYSTEM_PROMPT, ...INSTRUCTIONS });
+
+/**
+ * The fallback when OPENAI_VISION_MODEL is unset. Left as the alias rather
+ * than a dated snapshot on purpose: a snapshot written here would one day be
+ * retired by the provider and every quote would fail at once, silently, in a
+ * customer's kitchen. The pin belongs in the environment, chosen from the
+ * `version` that the stored provenance shows actually answering.
+ */
+export const DEFAULT_VISION_MODEL = 'gpt-4o';
 
 function coerceRoomType(value: unknown): RoomType {
   const s = String(value ?? '').toLowerCase().replace(/\s+/g, '_');
@@ -170,30 +204,41 @@ export function coerceObservations(parsed: any): {
 
 export const visionLlmAnalyzer: VisionAnalyzer = {
   name: 'vision-llm',
-  async analyze({ frames, captions, focus }: AnalyzerInput) {
+  async analyze({ frames, captions, focus, detail = 'low', model: modelOverride }: AnalyzerInput) {
     const apiKey = process.env.OPENAI_API_KEY;
     if (!apiKey) return { rooms: [], warnings: ['Vision model not configured.'] };
+
+    const model = modelOverride?.trim() || process.env.OPENAI_VISION_MODEL?.trim() || DEFAULT_VISION_MODEL;
+    // Everything in the request that can change the answer, besides the
+    // model and the words. Hashed, so two analyses can be told apart by one id.
+    const config = {
+      temperature: 0.2,
+      // A seven-room apartment with objects, materials, counts and damage
+      // per room runs past 2000, and a reply cut off mid-JSON prices nothing.
+      maxTokens: 3000,
+      detail,
+      responseFormat: 'json_object',
+    };
 
     // A caption goes immediately before the image it describes. Sending them
     // as one block up front would make the model count positions to pair them
     // up, and an off-by-one there labels every frame with its neighbour.
     const frameParts = frames.flatMap((url, i) => {
       const caption = captions?.[i]?.trim();
-      const image = { type: 'image_url' as const, image_url: { url, detail: 'low' as const } };
-      return caption ? [{ type: 'text' as const, text: `Frame ${i + 1} — ${caption}` }, image] : [image];
+      const image = { type: 'image_url' as const, image_url: { url, detail } };
+      return caption ? [{ type: 'text' as const, text: fill(INSTRUCTIONS.frame, { i: i + 1, caption }) }, image] : [image];
     });
 
     try {
+      const started = Date.now();
       const res = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({
-          model: process.env.OPENAI_VISION_MODEL ?? 'gpt-4o',
-          temperature: 0.2,
-          // A seven-room apartment with objects, materials, counts and damage
-          // per room runs past 2000, and a reply cut off mid-JSON prices nothing.
-          max_tokens: 3000,
-          response_format: { type: 'json_object' },
+          model,
+          temperature: config.temperature,
+          max_tokens: config.maxTokens,
+          response_format: { type: config.responseFormat },
           messages: [
             { role: 'system', content: SYSTEM_PROMPT },
             {
@@ -201,20 +246,13 @@ export const visionLlmAnalyzer: VisionAnalyzer = {
               content: [
                 {
                   type: 'text',
-                  text: captions?.length
-                    ? `Analyze these ${frames.length} captioned frames from a guided walkthrough. The captions were recorded as each shot was taken: trust them for which frames are one space, and the pictures for what is in it.`
-                    : `Analyze these ${frames.length} frames from a property walkthrough.`,
+                  text: fill(captions?.length ? INSTRUCTIONS.guided : INSTRUCTIONS.unguided, { n: frames.length }),
                 },
                 // The customer's own words about what matters to them. It
                 // directs attention, never conclusions: somebody insisting
                 // their kitchen is spotless does not make the grease go away.
                 ...(focus?.trim()
-                  ? [
-                      {
-                        type: 'text' as const,
-                        text: `The customer asked for attention on: "${focus.trim().slice(0, 400)}". Look there carefully. Score what you actually see — their description is a hint about where to look, not a claim to accept.`,
-                      },
-                    ]
+                  ? [{ type: 'text' as const, text: fill(INSTRUCTIONS.focus, { focus: focus.trim().slice(0, 400) }) }]
                   : []),
                 ...frameParts,
               ],
@@ -232,7 +270,39 @@ export const visionLlmAnalyzer: VisionAnalyzer = {
       const content = data.choices?.[0]?.message?.content;
       if (!content) return { rooms: [], warnings: ['Vision model returned no content.'] };
 
-      return coerceObservations(JSON.parse(content));
+      const served = typeof data.model === 'string' ? data.model : undefined;
+      noteServedModel(model, served);
+      const configHash = shortHash(config);
+      const provenance: AnalysisProvenance = {
+        analyzer: 'vision-llm',
+        provider: 'openai',
+        model,
+        version: served,
+        systemFingerprint: typeof data.system_fingerprint === 'string' ? data.system_fingerprint : undefined,
+        promptVersion: PROMPT_VERSION,
+        config,
+        configHash,
+        estimateVersion: ESTIMATE_VERSION,
+        engineVersion: engineVersion({
+          analyzer: 'vision-llm',
+          model,
+          version: served,
+          promptVersion: PROMPT_VERSION,
+          configHash,
+          estimateVersion: ESTIMATE_VERSION,
+        }),
+        build: buildCommit(),
+        frames: frameStats(frames, captions),
+        usage: {
+          input: Number.isFinite(data.usage?.prompt_tokens) ? data.usage.prompt_tokens : undefined,
+          output: Number.isFinite(data.usage?.completion_tokens) ? data.usage.completion_tokens : undefined,
+        },
+        latencyMs: Date.now() - started,
+        requestId: res.headers.get('x-request-id') ?? undefined,
+        at: new Date(started).toISOString(),
+      };
+
+      return { ...coerceObservations(JSON.parse(content)), provenance };
     } catch (err) {
       console.error('[vision] analyze failed', err);
       return { rooms: [], warnings: ['Vision analysis failed.'] };
@@ -248,7 +318,7 @@ export const visionLlmAnalyzer: VisionAnalyzer = {
  */
 export const heuristicAnalyzer: VisionAnalyzer = {
   name: 'heuristic',
-  async analyze({ frames }: AnalyzerInput) {
+  async analyze({ frames, captions }: AnalyzerInput) {
     const roomCount = Math.max(2, Math.min(Math.round(frames.length / 2), 8));
     const layout: RoomType[] = ['living_room', 'kitchen', 'bathroom', 'bedroom', 'bedroom', 'dining_room', 'hallway', 'office'];
 
@@ -279,6 +349,16 @@ export const heuristicAnalyzer: VisionAnalyzer = {
     return {
       rooms,
       warnings: ['Demo estimate — no vision model configured, so this is not a real inspection.'],
+      // Recorded like a real one, so a demo quote in the database can never
+      // be mistaken for an inspection: it says, in the row, that no model ran.
+      provenance: {
+        analyzer: 'heuristic',
+        estimateVersion: ESTIMATE_VERSION,
+        engineVersion: engineVersion({ analyzer: 'heuristic', estimateVersion: ESTIMATE_VERSION }),
+        build: buildCommit(),
+        frames: frameStats(frames, captions),
+        at: new Date().toISOString(),
+      },
     };
   },
 };

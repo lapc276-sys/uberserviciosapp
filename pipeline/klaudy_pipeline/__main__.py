@@ -8,6 +8,11 @@
     python -m klaudy_pipeline delete-recording REC_ID --reason "…"      bytes, derived copies and rows
     python -m klaudy_pipeline purge --older-than-days N [--apply]       retention; a dry run without --apply
     python -m klaudy_pipeline withdraw-consent WORKER_ID [--reason "…"]
+    python -m klaudy_pipeline annotation-video REC_ID [--from 10:00 --to 25:00] [--out estufa.mp4]
+    python -m klaudy_pipeline import-annotations HOJA.csv [--annotator ana]
+    python -m klaudy_pipeline evaluate [REC_ID ...]                      every recording with human labels when none is given
+
+The last three are the golden set: docs/ANOTACION.md.
 
 On Replit: a Scheduled Deployment running `run --once` every few minutes
 and `sweep` hourly is enough for a pilot (SETUP.md, Paso 13).
@@ -26,6 +31,7 @@ from datetime import timedelta
 
 from . import PIPELINE_VERSION
 from .config import settings
+from .annotation import SheetError, annotation_video, evaluate, import_annotations, parse_time
 from .context import Context
 from .db import connect
 from .export import export_dataset
@@ -135,6 +141,44 @@ def cmd_withdraw(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_annotation_video(args: argparse.Namespace) -> int:
+    result = annotation_video(
+        context(),
+        args.recording_id,
+        from_ms=parse_time(args.date_from) if args.date_from else None,
+        to_ms=parse_time(args.date_to) if args.date_to else None,
+        out_path=args.out,
+        actor=args.actor,
+    )
+    print(json.dumps(result, default=str, indent=2))
+    if not result["clockBurnedIn"]:
+        print("Aviso: este ffmpeg no pudo dibujar el reloj. Hora real = hora del reproductor + el inicio de la ventana.", file=sys.stderr)
+    return 0
+
+
+def cmd_import_annotations(args: argparse.Namespace) -> int:
+    try:
+        result = import_annotations(context(), args.file, args.annotator)
+    except SheetError as err:
+        print("La hoja no se importó; nada se guardó. Corrige esto y vuelve a correrlo:", file=sys.stderr)
+        for problem in err.problems:
+            print(f"  · {problem}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def cmd_evaluate(args: argparse.Namespace) -> int:
+    report = evaluate(context(), args.recording_ids or None)
+    if args.json:
+        print(json.dumps(report, default=list, indent=2))
+    else:
+        for line in report["summary"]:
+            print(f"· {line}")
+        print(f"\nInforme completo: {report['key']}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="klaudy_pipeline", description=f"Klaudy data pipeline {PIPELINE_VERSION}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -181,6 +225,24 @@ def main(argv: list[str] | None = None) -> int:
     withdraw.add_argument("--reason")
     withdraw.add_argument("--actor", default=actor)
     withdraw.set_defaults(fn=cmd_withdraw)
+
+    video = sub.add_parser("annotation-video", help="one MP4 for an annotator, with the recording's clock burned in")
+    video.add_argument("recording_id")
+    video.add_argument("--from", dest="date_from", help="start of the window, e.g. 10:00 (recording time)")
+    video.add_argument("--to", dest="date_to", help="end of the window, e.g. 25:00")
+    video.add_argument("--out", help="also write the MP4 (and its timeline .json) to this local file")
+    video.add_argument("--actor", default=actor)
+    video.set_defaults(fn=cmd_annotation_video)
+
+    sheet = sub.add_parser("import-annotations", help="a filled annotation sheet (CSV) → human Annotation rows")
+    sheet.add_argument("file")
+    sheet.add_argument("--annotator", help="who filled it, when the sheet has no anotador column")
+    sheet.set_defaults(fn=cmd_import_annotations)
+
+    ev = sub.add_parser("evaluate", help="the system against each person, and the people against each other")
+    ev.add_argument("recording_ids", nargs="*")
+    ev.add_argument("--json", action="store_true", help="print the whole report instead of the summary")
+    ev.set_defaults(fn=cmd_evaluate)
 
     args = parser.parse_args(argv)
     return args.fn(args)

@@ -98,8 +98,15 @@ export async function POST(req: Request) {
     `[vision] start frames=${frames.length} captioned=${captions?.length ?? 0} payload=${payloadMb.toFixed(2)}MB engine=${analyzer.name}`,
   );
 
-  const { rooms, warnings, notAHome = 0 } = await analyzer.analyze({ frames, captions, focus: parsed.data.focus, serviceSlug });
-  console.log(`[vision] done in ${Date.now() - started}ms rooms=${rooms.length}`);
+  const { rooms, warnings, notAHome = 0, provenance } = await analyzer.analyze({
+    frames,
+    captions,
+    focus: parsed.data.focus,
+    serviceSlug,
+  });
+  console.log(
+    `[vision] done in ${Date.now() - started}ms rooms=${rooms.length} model=${provenance?.version ?? provenance?.model ?? '-'} engine=${provenance?.engineVersion ?? '-'}`,
+  );
 
   const analysis = buildAnalysis(rooms, {
     serviceSlug,
@@ -107,6 +114,7 @@ export async function POST(req: Request) {
     warnings,
     depthChoices: parsed.data.depthChoices,
     products: parsed.data.products,
+    provenance,
   });
   if (analysis.rooms.length === 0) {
     return NextResponse.json(
@@ -159,10 +167,11 @@ export async function POST(req: Request) {
   // nothing else. The customer asked for a price, not to donate data.
   const archived = id
     ? await archiveFrames({
-    analysisId: id,
-    frames: parsed.data.archiveFrames ?? [],
-    captions,
-    consentTraining: parsed.data.consentTraining === true,
+        analysisId: id,
+        analysed: frames,
+        thumbnails: parsed.data.archiveFrames ?? [],
+        captions,
+        consentTraining: parsed.data.consentTraining === true,
       })
     : { stored: 0, mode: 'off' as const };
   if (archived.stored > 0) console.log(`[archive] kept ${archived.stored} ${archived.mode} frames for ${id}`);
@@ -183,5 +192,10 @@ export async function POST(req: Request) {
     }
   }
 
-  return NextResponse.json({ id, analysis, quote });
+  // The stored row keeps the model's raw output and what produced it; the
+  // browser does not need either, and the model behind the engine is not
+  // something to hand every visitor in a network tab. The pilot reads them
+  // back by id, on the server.
+  const { provenance: _provenance, observations: _observations, ...forBrowser } = analysis;
+  return NextResponse.json({ id, analysis: forBrowser, quote });
 }

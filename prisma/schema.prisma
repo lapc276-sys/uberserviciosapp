@@ -368,13 +368,7 @@ model TrainingSample {
    * what lets the time model explain variance that pure vision never will.
    */
   /**
-   * /**
-   * /**
-   * /**
-   * /**
-   * /**
-   * /**
-   * /** 1 = first job of that worker's day, 2 = second, etc.
+   * 1 = first job of that worker's day, 2 = second, etc.
    */
   jobSequence      Int?
   /**
@@ -406,12 +400,27 @@ model TrainingSample {
    */
   qualityScore  Float?
 
+  /**
+   * The VisionAnalysis `predicted` was read from — on the server, so the
+   * prediction a label is compared with is the one the engine stored, with
+   * the model and prompt that produced it, and not a copy from the phone.
+   */
+  analysisId String?
+  /**
+   * How the label was made (lib/vision/labeling.ts): the APPA levels chosen
+   * before the model's numbers were shown, when they were revealed, and how
+   * often the two agreed. Null on samples corrected with the model's numbers
+   * on screen, which agree with it more than the room deserves.
+   */
+  labeling   Json?
+
   notes     String?
   createdAt DateTime @default(now())
 
   @@index([createdAt])
   @@index([serviceSlug])
   @@index([jobSequence])
+  @@index([analysisId])
 }
 
 /**

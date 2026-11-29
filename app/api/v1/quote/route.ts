@@ -82,7 +82,7 @@ export async function POST(req: Request) {
   }
 
   const analyzer = getAnalyzer();
-  const { rooms, warnings } = await analyzer.analyze({ frames, captions, serviceSlug });
+  const { rooms, warnings, provenance } = await analyzer.analyze({ frames, captions, serviceSlug });
 
   const analysis = buildAnalysis(rooms, {
     serviceSlug,
@@ -92,7 +92,11 @@ export async function POST(req: Request) {
     supplyCostMultiplier: tenant.pricing.supplyCostMultiplier,
     depthChoices: parsed.data.depthChoices,
     products: parsed.data.products,
+    provenance,
   });
+  // Tenant quotes are not stored here, so the log line is the record of
+  // which engine produced them; the tenant gets the same id in the response.
+  console.log(`[v1] quote tenant=${tenant.id} rooms=${analysis.rooms.length} engine=${provenance?.engineVersion ?? '-'}`);
 
   if (analysis.rooms.length === 0) {
     return NextResponse.json(
@@ -151,6 +155,11 @@ export async function POST(req: Request) {
     engine: {
       source: analysis.source,
       calibratedOn: tenant.calibration.sampleSize,
+      // Opaque on purpose: it changes when the model, the prompt, the
+      // settings or the time tables do, so a tenant can tell "the engine
+      // changed" from "the house was dirtier" — without learning which
+      // provider is underneath.
+      version: analysis.provenance?.engineVersion,
     },
     usage: {
       used: quota.used + 1,

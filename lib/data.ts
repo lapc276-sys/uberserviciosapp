@@ -776,6 +776,71 @@ export async function getVisionAnalysis(id: string): Promise<StoredAnalysis | nu
   };
 }
 
+export interface EngineUsage {
+  /** The snapshot that answered; the name asked for, or the analyzer, when that is all there is. */
+  model: string;
+  /** Empty for analyses stored before provenance was recorded. */
+  engineVersion: string;
+  promptVersion: string | null;
+  analyses: number;
+  first: string;
+  last: string;
+}
+
+/**
+ * Which engines produced the recent analyses, newest first.
+ *
+ * Two uses: it is where the dated snapshot to pin OPENAI_VISION_MODEL to is
+ * read from, and it is how the day a provider repointed an alias shows up —
+ * as a second row, instead of as a month of prices nobody can explain.
+ * Grouped in SQL: the payloads are tens of kilobytes each, and this only
+ * needs four fields of them.
+ */
+export async function getEngineUsage(days = 30): Promise<EngineUsage[]> {
+  if (!isDbConfigured || !prisma) {
+    const since = Date.now() - days * 86_400_000;
+    const groups = new Map<string, EngineUsage>();
+    for (const r of memory.visionAnalyses) {
+      if (Date.parse(r.createdAt) < since) continue;
+      const p = (analysisPayloads.get(r.id) as PropertyAnalysis | undefined)?.provenance;
+      const model = p?.version ?? p?.model ?? p?.analyzer ?? r.source;
+      const key = `${model}|${p?.engineVersion ?? ''}|${p?.promptVersion ?? ''}`;
+      const g = groups.get(key) ?? {
+        model,
+        engineVersion: p?.engineVersion ?? '',
+        promptVersion: p?.promptVersion ?? null,
+        analyses: 0,
+        first: r.createdAt,
+        last: r.createdAt,
+      };
+      g.analyses += 1;
+      if (r.createdAt < g.first) g.first = r.createdAt;
+      if (r.createdAt > g.last) g.last = r.createdAt;
+      groups.set(key, g);
+    }
+    return [...groups.values()].sort((a, b) => (a.last < b.last ? 1 : -1)).slice(0, 20);
+  }
+
+  const rows = await prisma.$queryRaw<
+    { model: string; engineVersion: string; promptVersion: string | null; analyses: number; first: Date; last: Date }[]
+  >`
+    SELECT coalesce(payload->'provenance'->>'version', payload->'provenance'->>'model', payload->'provenance'->>'analyzer', source) AS model,
+           coalesce(payload->'provenance'->>'engineVersion', '') AS "engineVersion",
+           payload->'provenance'->>'promptVersion' AS "promptVersion",
+           count(*)::int AS analyses,
+           min("createdAt") AS first,
+           max("createdAt") AS last
+    FROM "VisionAnalysis"
+    WHERE "createdAt" > now() - make_interval(days => ${days}::int)
+    GROUP BY 1, 2, 3
+    ORDER BY max("createdAt") DESC
+    LIMIT 20`.catch((err) => {
+    console.error('[vision] could not read engine usage', err);
+    return [];
+  });
+  return rows.map((r) => ({ ...r, first: r.first.toISOString(), last: r.last.toISOString() }));
+}
+
 /** Links an analysis to the booking it produced, so actuals can be compared. */
 export async function attachAnalysisToBooking(analysisId: string, ref: string): Promise<void> {
   if (!isDbConfigured || !prisma) return;

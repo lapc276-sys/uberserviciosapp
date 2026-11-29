@@ -3,13 +3,13 @@
 import { useRef, useState } from 'react';
 import {
   Upload, Loader2, Check, ArrowRight, ArrowLeft, ShieldCheck,
-  Clock, AlertTriangle, Plus, Trash2, Sparkles, Mic,
+  Clock, AlertTriangle, Plus, Trash2, Mic, Eye,
 } from 'lucide-react';
 import { extractFrames, readImages, thumbnailsFor, DEFAULT_FRAME_COUNT } from '@/lib/vision/frames';
 import { formatDuration } from '@/lib/vision/estimate';
 import {
   SOIL_DIMENSIONS, ROOM_TYPES, ROOM_LABELS, EMPTY_SOIL,
-  type PropertyAnalysis, type RoomAnalysis, type RoomType,
+  type PropertyAnalysis, type RoomAnalysis, type RoomType, type SoilDimension,
 } from '@/lib/vision/types';
 import { VoiceControl } from '@/components/pilot/VoiceControl';
 import { LiveCapture } from '@/components/capture/LiveCapture';
@@ -18,7 +18,11 @@ import type { CaptureStep } from '@/lib/capture/guide';
 import { readJson } from '@/lib/http';
 import { THUMBNAIL_EDGE_PX } from '@/lib/vision/archive';
 import { RoomSize } from '@/components/pilot/RoomSize';
-import { appaLevelFor } from '@/lib/vision/appa';
+import { APPA_LEVELS } from '@/lib/vision/appa';
+import {
+  LABEL_PROTOCOL, LEVELS, agreement as agreementOf, isComplete, levelFromSpoken, levelOf, pairRooms,
+  ratedCount, soilFromLevels, type Agreement, type CompleteLevels, type Level, type RoomLevels,
+} from '@/lib/vision/labeling';
 import type { VoiceCommand } from '@/lib/vision/voice-commands';
 import { services } from '@/lib/config/services';
 import { cities } from '@/lib/config/cities';
@@ -34,6 +38,17 @@ import { CrewPlanView } from '@/components/vision/CrewPlanView';
  */
 
 type Step = 'setup' | 'consent' | 'capture' | 'correct' | 'after' | 'wrap' | 'done';
+
+/** What the crew reads on the rating buttons. */
+const DIM_ES: Record<SoilDimension, string> = {
+  dust: 'Polvo',
+  grease: 'Grasa',
+  stains: 'Manchas',
+  clutter: 'Desorden',
+  hair: 'Pelo',
+  trash: 'Basura',
+  mold: 'Moho',
+};
 
 const STEPS: { id: Step; label: string }[] = [
   { id: 'setup', label: 'Job' },
@@ -63,7 +78,21 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
 
   const [frameCount, setFrameCount] = useState(0);
   const [predicted, setPredicted] = useState<PropertyAnalysis | null>(null);
+  /** The stored analyses, so the server reads the prediction itself instead of trusting this copy. */
+  const [analysisId, setAnalysisId] = useState('');
+  const [afterAnalysisId, setAfterAnalysisId] = useState('');
   const [rooms, setRooms] = useState<RoomAnalysis[]>([]);
+  /**
+   * The blind rating — see lib/vision/labeling.ts. One entry per room in
+   * `rooms`, chosen with the model's numbers off screen. Once `revealed`, it
+   * is the label and nothing on this screen changes it.
+   */
+  const [levels, setLevels] = useState<RoomLevels[]>([]);
+  const [revealed, setRevealed] = useState(false);
+  const [ratingStartedAt, setRatingStartedAt] = useState('');
+  const [revealedAt, setRevealedAt] = useState('');
+  const [byVoice, setByVoice] = useState(0);
+  const [savedAgreement, setSavedAgreement] = useState<Agreement | null>(null);
   const [activeRoom, setActiveRoom] = useState(0);
   /** Which slider was last moved, so only its rubric wording is shown. */
   const [touched, setTouched] = useState<{ room: number; dim: string } | null>(null);
@@ -141,11 +170,21 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
       }
       if (phase === 'after') {
         setAfterAnalysis(data.analysis);
+        setAfterAnalysisId(data.id ?? '');
         setStep('wrap');
       } else {
         setPredicted(data.analysis);
-        // Deep copy so corrections never mutate the prediction we compare against.
-        setRooms(JSON.parse(JSON.stringify(data.analysis.rooms)));
+        setAnalysisId(data.id ?? '');
+        // Deep copy so corrections never mutate the prediction we compare
+        // against, and each room remembers which of the model's it is.
+        const copy: RoomAnalysis[] = JSON.parse(JSON.stringify(data.analysis.rooms));
+        setRooms(copy.map((r, i) => ({ ...r, aiIndex: i })));
+        setLevels(copy.map(() => ({})));
+        setRevealed(false);
+        setRatingStartedAt(new Date().toISOString());
+        setRevealedAt('');
+        setByVoice(0);
+        setTouched(null);
         setActiveRoom(0);
         setStep('correct');
       }
@@ -156,12 +195,32 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
     }
   }
 
-  function updateSoil(roomIndex: number, dim: string, value: number) {
+  function setLevel(roomIndex: number, dim: SoilDimension, level: Level, voice = false) {
+    if (revealed) return;
     setTouched({ room: roomIndex, dim });
-    setRooms((prev) =>
-      prev.map((r, i) => (i === roomIndex ? { ...r, soil: { ...r.soil, [dim]: value } } : r)),
-    );
+    setLevels((prev) => prev.map((l, i) => (i === roomIndex ? { ...l, [dim]: level } : l)));
+    if (voice) setByVoice((n) => n + 1);
   }
+
+  const allRated = rooms.length > 0 && levels.length === rooms.length && levels.every((l) => isComplete(l));
+  const missing = rooms.length * SOIL_DIMENSIONS.length - levels.reduce((sum, l) => sum + ratedCount(l), 0);
+
+  function reveal() {
+    if (!allRated || revealed) return;
+    setRevealed(true);
+    setRevealedAt(new Date().toISOString());
+    setTouched(null);
+  }
+
+  /** The comparison, once the label is fixed. The server recomputes it from the stored prediction. */
+  const comparison =
+    revealed && predicted
+      ? agreementOf(
+          pairRooms(predicted.rooms, rooms).flatMap(({ model, index }) =>
+            isComplete(levels[index]) ? [{ model: model.soil, person: levels[index] as CompleteLevels }] : [],
+          ),
+        )
+      : null;
 
   /** Undefined clears the measurement, which is different from a zero area. */
   function updateArea(roomIndex: number, sqft: number | undefined) {
@@ -169,12 +228,14 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
   }
 
   function updateRoomType(roomIndex: number, type: RoomType) {
+    if (revealed) return;
     setRooms((prev) =>
       prev.map((r, i) => (i === roomIndex ? { ...r, type, label: ROOM_LABELS[type] } : r)),
     );
   }
 
   function addRoom() {
+    if (revealed) return;
     setRooms((prev) => [
       ...prev,
       {
@@ -185,52 +246,64 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
         soil: { ...EMPTY_SOIL },
         condition: 'good',
         estimatedMinutes: 0,
+        aiIndex: null,
       },
     ]);
+    setLevels((prev) => [...prev, {}]);
   }
 
   function removeRoom(index: number) {
+    if (revealed) return;
     setRooms((prev) => prev.filter((_, i) => i !== index));
+    setLevels((prev) => prev.filter((_, i) => i !== index));
     setActiveRoom((a) => Math.max(0, a >= index ? a - 1 : a));
   }
 
   /**
    * Applies a spoken command. Commands with no room named act on the room
    * currently in focus, so you can walk through a house saying levels without
-   * naming the room every time.
+   * naming the room every time. "grasa tres" is level 3; the old "grasa
+   * ochenta" still lands on the level 80 falls in. Nothing spoken changes the
+   * label once the model has been shown.
    */
   function handleVoice(command: VoiceCommand) {
-    setRooms((prev) => {
-      const targetIndex =
-        'roomType' in command && command.roomType
-          ? prev.findIndex((r) => r.type === command.roomType)
-          : activeRoom;
-      const index = targetIndex >= 0 ? targetIndex : activeRoom;
+    const targetIndex =
+      'roomType' in command && command.roomType ? rooms.findIndex((r) => r.type === command.roomType) : activeRoom;
+    const index = targetIndex >= 0 ? targetIndex : activeRoom;
 
-      if (command.kind === 'set') {
-        if (index !== activeRoom) setActiveRoom(index);
-        return prev.map((r, i) =>
-          i === index ? { ...r, soil: { ...r.soil, [command.dimension]: command.value } } : r,
+    switch (command.kind) {
+      case 'set':
+        if (revealed || !rooms[index]) return;
+        setActiveRoom(index);
+        setLevel(index, command.dimension, levelFromSpoken(command.value), true);
+        return;
+      case 'clearRoom':
+        if (revealed || !rooms[index]) return;
+        setActiveRoom(index);
+        setLevels((prev) =>
+          prev.map((l, i) => (i === index ? (Object.fromEntries(SOIL_DIMENSIONS.map((d) => [d, 1])) as CompleteLevels) : l)),
         );
-      }
-      if (command.kind === 'measure') {
-        if (index !== activeRoom) setActiveRoom(index);
-        return prev.map((r, i) => (i === index ? { ...r, areaSqft: command.sqft } : r));
-      }
-      if (command.kind === 'clearRoom') {
-        if (index !== activeRoom) setActiveRoom(index);
-        return prev.map((r, i) => (i === index ? { ...r, soil: { ...EMPTY_SOIL } } : r));
-      }
-      if (command.kind === 'remove') {
-        setActiveRoom((a) => Math.max(0, Math.min(a, prev.length - 2)));
-        return prev.filter((_, i) => i !== index);
-      }
-      return prev;
-    });
-
-    if (command.kind === 'next') setActiveRoom((a) => Math.min(a + 1, rooms.length - 1));
-    if (command.kind === 'prev') setActiveRoom((a) => Math.max(a - 1, 0));
-    if (command.kind === 'done' && rooms.length > 0) setStep('after');
+        setByVoice((n) => n + SOIL_DIMENSIONS.length);
+        return;
+      case 'measure':
+        if (!rooms[index]) return;
+        setActiveRoom(index);
+        updateArea(index, command.sqft);
+        return;
+      case 'remove':
+        removeRoom(index);
+        return;
+      case 'next':
+        setActiveRoom((a) => Math.min(a + 1, rooms.length - 1));
+        return;
+      case 'prev':
+        setActiveRoom((a) => Math.max(a - 1, 0));
+        return;
+      case 'done':
+        if (!revealed) reveal();
+        else if (rooms.length > 0) setStep('after');
+        return;
+    }
   }
 
   async function submit() {
@@ -239,6 +312,15 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
       setError('Enter how many minutes the job actually took.');
       return;
     }
+    if (!allRated || !revealed) {
+      setError('Califica todos los cuartos antes de guardar.');
+      return;
+    }
+    // The scores follow from the levels, exactly as the server derives them.
+    const correctedRooms = rooms.map((r, i) => {
+      const model = typeof r.aiIndex === 'number' ? predicted?.rooms[r.aiIndex] : undefined;
+      return { ...r, soil: soilFromLevels(levels[i] as CompleteLevels, model?.soil) };
+    });
     setBusy('saving');
     setError('');
     try {
@@ -252,9 +334,18 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
           consentName,
           consentTraining,
           frameCount,
+          analysisId: analysisId || undefined,
+          afterAnalysisId: afterAnalysisId || undefined,
           predicted,
-          corrected: { ...predicted, rooms },
+          corrected: { ...predicted, rooms: correctedRooms },
           afterAnalysis: afterAnalysis ?? undefined,
+          labeling: {
+            protocol: LABEL_PROTOCOL,
+            levels,
+            startedAt: ratingStartedAt,
+            revealedAt,
+            byVoice,
+          },
           actualMinutes: minutes,
           onSiteMinutes: Number(onSiteMinutes) || undefined,
           jobSequence: Number(jobSequence) || undefined,
@@ -271,6 +362,7 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
       }
       setSavedId(data.id);
       if (data.quality) setQuality(data.quality);
+      setSavedAgreement(data.agreement ?? null);
       setStep('done');
     } catch {
       setError('Network error. Please try again.');
@@ -285,11 +377,20 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
     setConsentGiven(false);
     setConsentTraining(false);
     setPredicted(null);
+    setAnalysisId('');
+    setAfterAnalysisId('');
     setRooms([]);
+    setLevels([]);
+    setRevealed(false);
+    setRatingStartedAt('');
+    setRevealedAt('');
+    setByVoice(0);
+    setSavedAgreement(null);
     setActiveRoom(0);
     setAfterAnalysis(null);
     setQuality(null);
     setActualMinutes('');
+    setOnSiteMinutes('');
     setNotes('');
     setSavedId('');
     setFrameCount(0);
@@ -297,16 +398,11 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
 
   // ── Done ──────────────────────────────────────────────────────────────────
   if (step === 'done') {
-    const magnitude =
-      predicted && rooms.length
-        ? Math.round(
-            rooms.reduce((sum, r, i) => {
-              const p = predicted.rooms[i];
-              if (!p) return sum;
-              return sum + SOIL_DIMENSIONS.reduce((s, d) => s + Math.abs((p.soil[d] ?? 0) - (r.soil[d] ?? 0)), 0);
-            }, 0) / (rooms.length * SOIL_DIMENSIONS.length),
-          )
-        : 0;
+    const shown = savedAgreement ?? comparison;
+    // Against door to door when it was recorded: that is what the estimate
+    // predicts. Task minutes run 20-40% under it.
+    const onSite = Number(onSiteMinutes) || 0;
+    const reference = onSite || Number(actualMinutes);
 
     return (
       <div className="rounded-3xl border bg-white p-7 text-center shadow-lift dark:bg-ink-soft">
@@ -320,11 +416,17 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
         <div className="mt-6 space-y-2 rounded-2xl bg-slate-50 p-4 text-left text-sm dark:bg-white/5">
           <Row label="Predicted time" value={formatDuration(predicted?.totalMinutes ?? 0)} />
           <Row label="Actual time" value={formatDuration(Number(actualMinutes))} />
+          {onSite > 0 && <Row label="Puerta a puerta" value={formatDuration(onSite)} />}
           <Row
-            label="Time miss"
-            value={`${Math.abs((predicted?.totalMinutes ?? 0) - Number(actualMinutes))} min`}
+            label={onSite > 0 ? 'Diferencia (puerta a puerta)' : 'Time miss'}
+            value={`${Math.abs((predicted?.totalMinutes ?? 0) - reference)} min`}
           />
-          <Row label="Your corrections" value={`${magnitude} pts avg`} />
+          {shown && shown.rated > 0 && (
+            <Row
+              label="Mismo nivel que la IA"
+              value={`${Math.round((shown.exact / shown.rated) * 100)}% · ±1: ${Math.round((shown.withinOne / shown.rated) * 100)}%`}
+            />
+          )}
           {quality && <Row label="Quality score" value={`${quality.score}/100`} />}
           <Row label="Sample" value={savedId} />
         </div>
@@ -518,12 +620,16 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
         )}
 
         {/* ── Correct ───────────────────────────────────────────────────── */}
+        {/* Rated blind: the model's numbers are not on this screen until every
+            level is chosen. See lib/vision/labeling.ts for why. */}
         {step === 'correct' && predicted && (
           <div className="space-y-5">
             <div>
-              <h2 className="text-xl font-semibold">Fix what the AI got wrong</h2>
+              <h2 className="text-xl font-semibold">{revealed ? 'Tú y la IA' : 'Califica cada cuarto'}</h2>
               <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                This is the part that matters. Your corrections are what train the engine — be honest, not kind.
+                {revealed
+                  ? 'Lo que marcaste antes de ver a la IA es la etiqueta y ya no se cambia. Si al ver esto cambiarías algo, escríbelo en las notas del final.'
+                  : 'Elige el nivel de cada cosa como la ves tú. Lo que dijo la IA se enseña después, para comparar. Sé honesto, no amable.'}
               </p>
             </div>
 
@@ -534,84 +640,122 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
               </div>
             )}
 
-            <VoiceControl onCommand={handleVoice} currentRoomLabel={rooms[activeRoom]?.label} />
+            {!revealed && <VoiceControl onCommand={handleVoice} currentRoomLabel={rooms[activeRoom]?.label} />}
+
+            {comparison && comparison.rated > 0 && (
+              <div className="rounded-2xl bg-slate-50 p-4 text-sm dark:bg-white/5" data-testid="blind-agreement">
+                <p className="font-medium">
+                  Mismo nivel en {comparison.exact} de {comparison.rated} (
+                  {Math.round((comparison.exact / comparison.rated) * 100)}%) · a un nivel o menos:{' '}
+                  {Math.round((comparison.withinOne / comparison.rated) * 100)}%
+                </p>
+                {comparison.worst.length > 0 && (
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    Donde más difieren tú y la IA:{' '}
+                    {comparison.worst
+                      .map((d) => `${DIM_ES[d].toLowerCase()} (la IA lo ve ${comparison.bias[d] > 0 ? 'más sucio' : 'más limpio'})`)
+                      .join(', ')}
+                    .
+                  </p>
+                )}
+              </div>
+            )}
 
             {rooms.map((room, i) => {
-              const original = predicted.rooms[i];
+              const model = typeof room.aiIndex === 'number' ? predicted.rooms[room.aiIndex] : undefined;
+              const mine = levels[i] ?? {};
               const isActive = i === activeRoom;
               return (
                 <div
                   key={i}
                   onClick={() => setActiveRoom(i)}
                   className={`rounded-2xl border p-4 transition-colors ${
-                    isActive ? 'border-brand-400 bg-brand-50/30 dark:bg-brand-950/10' : ''
+                    isActive && !revealed ? 'border-brand-400 bg-brand-50/30 dark:bg-brand-950/10' : ''
                   }`}
                 >
-                  {isActive && (
+                  {isActive && !revealed && (
                     <p className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-brand-100 px-2.5 py-0.5 text-xs font-medium text-brand-700 dark:bg-brand-950/50 dark:text-brand-300">
-                      <Mic className="h-3 w-3" /> Voice targets this room
+                      <Mic className="h-3 w-3" /> La voz califica este cuarto
                     </p>
                   )}
                   <div className="flex items-center gap-2">
                     <select
                       value={room.type}
+                      disabled={revealed}
                       onChange={(e) => updateRoomType(i, e.target.value as RoomType)}
-                      className="flex-1 rounded-lg border bg-white px-3 py-2 text-sm font-medium outline-none focus:border-brand-400 dark:bg-white/5"
+                      className="flex-1 rounded-lg border bg-white px-3 py-2 text-sm font-medium outline-none focus:border-brand-400 disabled:opacity-80 dark:bg-white/5"
                     >
                       {ROOM_TYPES.map((t) => (
                         <option key={t} value={t}>{ROOM_LABELS[t]}</option>
                       ))}
                     </select>
-                    <button
-                      onClick={() => removeRoom(i)}
-                      title="Remove — the AI saw a room that isn't there"
-                      className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border text-slate-400 hover:text-red-500"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    {!revealed && (
+                      <button
+                        onClick={() => removeRoom(i)}
+                        title="Quitar: la IA vio un cuarto que no existe"
+                        className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border text-slate-400 hover:text-red-500"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    )}
                   </div>
 
                   <RoomSize value={room.areaSqft} onChange={(sqft) => updateArea(i, sqft)} />
 
-                  <div className="mt-4 space-y-3">
+                  {!revealed && (
+                    <p className="mt-3 text-xs text-slate-400">
+                      {ratedCount(mine)} de {SOIL_DIMENSIONS.length} calificadas
+                    </p>
+                  )}
+
+                  <div className="mt-3 space-y-3">
                     {SOIL_DIMENSIONS.map((dim) => {
-                      const value = room.soil[dim] ?? 0;
-                      const predictedValue = original?.soil[dim] ?? 0;
-                      const changed = value !== predictedValue;
-                      const level = appaLevelFor(value);
+                      const chosen = mine[dim];
+                      const theirs = model ? levelOf(model.soil[dim] ?? 0) : undefined;
+                      const gap = revealed && chosen !== undefined && theirs !== undefined ? Math.abs(theirs - chosen) : 0;
                       return (
-                        <div key={dim}>
+                        <div key={dim} data-testid={`rate-${i}-${dim}`}>
                           <div className="flex items-center justify-between text-xs">
-                            <span className="capitalize text-slate-600 dark:text-slate-300">
-                              {dim}
-                              {value > 0 && (
-                                <span className="ml-1.5 rounded bg-slate-100 px-1 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-white/10 dark:text-slate-400">
-                                  APPA {level.level}
-                                </span>
-                              )}
-                            </span>
-                            <span className={changed ? 'font-semibold text-brand-600' : 'text-slate-400'}>
-                              {value}
-                              {changed && <span className="ml-1 text-slate-400">(AI: {predictedValue})</span>}
-                            </span>
+                            <span className="text-slate-600 dark:text-slate-300">{DIM_ES[dim]}</span>
+                            {revealed && (
+                              <span
+                                data-testid={`ai-${i}-${dim}`}
+                                className={
+                                  gap >= 2 ? 'font-semibold text-red-600' : gap === 1 ? 'font-medium text-amber-600' : 'text-slate-400'
+                                }
+                              >
+                                {model ? `IA: nivel ${theirs} (${model.soil[dim] ?? 0})` : 'la IA no vio este cuarto'}
+                              </span>
+                            )}
                           </div>
-                          <input
-                            type="range"
-                            min={0}
-                            max={100}
-                            step={5}
-                            value={value}
-                            onChange={(e) => updateSoil(i, dim, Number(e.target.value))}
-                            className="mt-1 w-full accent-brand-600"
-                          />
-                          {/* The number alone means nothing, so the rubric has to
-                              be reachable — but printing it under all 28 sliders
-                              turned the page into a 20,000px scroll. It shows for
-                              the slider being moved, which is the only one whose
-                              wording the rater is actually weighing. */}
-                          {touched?.room === i && touched.dim === dim && value > 0 && (
+                          <div className="mt-1 grid grid-cols-5 gap-1.5" role="radiogroup" aria-label={DIM_ES[dim]}>
+                            {LEVELS.map((lv) => (
+                              <button
+                                key={lv}
+                                type="button"
+                                role="radio"
+                                aria-checked={chosen === lv}
+                                disabled={revealed}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setActiveRoom(i);
+                                  setLevel(i, dim, lv);
+                                }}
+                                className={`h-10 rounded-lg border text-sm font-medium transition-colors disabled:cursor-default ${
+                                  chosen === lv
+                                    ? 'border-brand-600 bg-brand-600 text-white'
+                                    : 'bg-white text-slate-600 dark:bg-white/5 dark:text-slate-300'
+                                } ${revealed && theirs === lv && chosen !== lv ? 'ring-2 ring-amber-400' : ''}`}
+                              >
+                                {lv}
+                              </button>
+                            ))}
+                          </div>
+                          {/* The rubric for the one just chosen, not all 28: the
+                              words are what keep two raters on the same level. */}
+                          {!revealed && touched?.room === i && touched.dim === dim && chosen !== undefined && (
                             <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
-                              <span className="font-medium">{level.name}</span> — {level.observableEs}
+                              <span className="font-medium">Nivel {chosen}</span> — {APPA_LEVELS[chosen - 1].observableEs}
                             </p>
                           )}
                         </div>
@@ -622,26 +766,50 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
               );
             })}
 
-            <button
-              onClick={addRoom}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-dashed py-3 text-sm text-slate-500 hover:border-brand-400 hover:text-brand-600"
-            >
-              <Plus className="h-4 w-4" /> Add a room the AI missed
-            </button>
+            {!revealed && (
+              <>
+                <button
+                  onClick={addRoom}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-dashed py-3 text-sm text-slate-500 hover:border-brand-400 hover:text-brand-600"
+                >
+                  <Plus className="h-4 w-4" /> Añadir un cuarto que la IA no vio
+                </button>
+                <details className="rounded-xl border p-3 text-xs">
+                  <summary className="cursor-pointer font-medium">Qué es cada nivel</summary>
+                  <ol className="mt-2 space-y-1.5 text-slate-600 dark:text-slate-300">
+                    {APPA_LEVELS.map((l) => (
+                      <li key={l.level}>
+                        <span className="font-medium">Nivel {l.level}</span> — {l.observableEs}
+                      </li>
+                    ))}
+                  </ol>
+                </details>
+              </>
+            )}
 
-            {/* The plan for the job about to start, right where the crew is
-                standing before they start it. Built from what the camera
-                saw; corrections above change the record, not this list, so it
-                is a guide rather than a contract. */}
-            {predicted.crewPlan && (
+            {/* The plan for the job about to start, once the rating is done: it
+                names the products the model chose, which would give its answer
+                away. No minutes on it — the job is about to be timed. */}
+            {revealed && predicted.crewPlan && (
               <div className="rounded-2xl border p-4 dark:border-white/10">
-                <CrewPlanView plan={predicted.crewPlan} />
+                <CrewPlanView plan={predicted.crewPlan} showTimes={false} />
               </div>
             )}
 
             <div className="flex gap-3">
               <BackButton onClick={() => setStep('capture')} />
-              <NextButton onClick={() => setStep('after')} disabled={rooms.length === 0} />
+              {revealed ? (
+                <NextButton onClick={() => setStep('after')} disabled={rooms.length === 0} />
+              ) : (
+                <button
+                  onClick={reveal}
+                  disabled={!allRated}
+                  data-testid="reveal"
+                  className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-full bg-brand-600 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-40"
+                >
+                  <Eye className="h-4 w-4" /> {allRated ? 'Ver lo que dijo la IA' : `Faltan ${missing}`}
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -726,12 +894,11 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
                 After-walkthrough captured — quality score will be calculated on save.
               </p>
             )}
-            <div className="rounded-2xl bg-slate-50 p-4 text-sm dark:bg-white/5">
-              <span className="inline-flex items-center gap-2 text-slate-500 dark:text-slate-400">
-                <Sparkles className="h-4 w-4" /> The AI predicted
-              </span>
-              <p className="mt-1 text-xl font-semibold">{formatDuration(predicted?.totalMinutes ?? 0)}</p>
-            </div>
+            {/*
+              No prediction on this screen. It used to sit right above the
+              boxes below, and a time typed under "the AI predicted 3 h" drifts
+              towards 3 h. The comparison is on the next screen, after saving.
+            */}
             {/*
               Two numbers, not one.
 

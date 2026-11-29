@@ -1,7 +1,9 @@
 import type { Metadata } from 'next';
 import { buildMetadata } from '@/lib/seo';
-import { getCalibration } from '@/lib/data';
+import { getCalibration, getEngineUsage } from '@/lib/data';
 import { getTrainingReport } from '@/lib/vision/training';
+import { DEFAULT_VISION_MODEL } from '@/lib/vision/analyzer';
+import { isFloatingModelName } from '@/lib/vision/provenance';
 import { formatDuration } from '@/lib/vision/estimate';
 import { formatCurrency } from '@/lib/utils';
 
@@ -14,7 +16,11 @@ export const dynamic = 'force-dynamic';
  * the AI is over- or under-estimating, and by how much.
  */
 export default async function VisionAdminPage() {
-  const [c, training] = await Promise.all([getCalibration(), getTrainingReport()]);
+  const [c, training, engines] = await Promise.all([getCalibration(), getTrainingReport(), getEngineUsage()]);
+  // Only when a model is configured at all: without a key the demo analyzer
+  // runs, and there is nothing to pin.
+  const configuredModel = process.env.OPENAI_VISION_MODEL?.trim() || DEFAULT_VISION_MODEL;
+  const pinWarning = process.env.OPENAI_API_KEY && isFloatingModelName(configuredModel) ? configuredModel : null;
 
   const biasLabel =
     c.withActuals === 0
@@ -62,6 +68,59 @@ export default async function VisionAdminPage() {
         ))}
       </div>
 
+      {/* Which engine answered — where the model pin is read from, and where
+          a provider repointing an alias shows up as a second row. */}
+      <div className="mt-8 rounded-2xl border bg-white shadow-soft dark:bg-white/[0.03]">
+        <div className="border-b p-5">
+          <h2 className="font-semibold">Qué modelo respondió (30 días)</h2>
+          <p className="text-xs text-slate-400">
+            Cada análisis guarda el modelo que contestó, la versión del prompt y las tablas de tiempo. Dos filas
+            seguidas con modelos distintos quieren decir que los números de antes y de después no se comparan.
+          </p>
+          {pinWarning && (
+            <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+              <span className="font-mono">OPENAI_VISION_MODEL</span> es{' '}
+              <span className="font-mono">{pinWarning}</span>, un nombre que OpenAI puede cambiar de modelo sin avisar.
+              Fíjalo al nombre con fecha de la primera fila
+              {engines[0]?.model && !isFloatingModelName(engines[0].model) ? (
+                <> (<span className="font-mono">{engines[0].model}</span>)</>
+              ) : null}{' '}
+              en los Secrets de Replit.
+            </p>
+          )}
+        </div>
+        {engines.length === 0 ? (
+          <p className="p-6 text-center text-sm text-slate-400">Ningún análisis en los últimos 30 días.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="text-left text-xs text-slate-400">
+                <tr>
+                  <th className="px-5 py-2 font-medium">Modelo</th>
+                  <th className="px-5 py-2 font-medium">Motor</th>
+                  <th className="px-5 py-2 font-medium">Prompt</th>
+                  <th className="px-5 py-2 text-right font-medium">Análisis</th>
+                  <th className="px-5 py-2 font-medium">Desde</th>
+                  <th className="px-5 py-2 font-medium">Hasta</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {engines.map((e) => (
+                  <tr key={`${e.model}|${e.engineVersion}|${e.promptVersion}`}>
+                    <td className="px-5 py-2 font-mono text-xs">{e.model}</td>
+                    <td className="px-5 py-2 font-mono text-xs">{e.engineVersion || <span className="text-slate-400">sin registrar</span>}</td>
+                    <td className="px-5 py-2 font-mono text-xs">{e.promptVersion ?? '—'}</td>
+                    <td className="px-5 py-2 text-right">{e.analyses}</td>
+                    <td className="px-5 py-2 text-xs text-slate-500">{e.first.slice(0, 10)}</td>
+                    <td className="px-5 py-2 text-xs text-slate-500">{e.last.slice(0, 10)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
       {/* Field training samples — the only thing that improves the model */}
       <div className="mt-8 rounded-2xl border bg-white shadow-soft dark:bg-white/[0.03]">
         <div className="border-b p-5">
@@ -79,12 +138,25 @@ export default async function VisionAdminPage() {
           </div>
         ) : (
           <div className="p-5">
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
               <MiniTile label="Labeled samples" value={String(training.samples)} />
+              <MiniTile
+                label="Etiquetas a ciegas"
+                value={String(training.blind.samples)}
+                sub={
+                  training.blind.samples
+                    ? `${training.blind.exactPct}% mismo nivel · ${training.blind.withinOnePct}% a ±1`
+                    : 'ninguna todavía'
+                }
+              />
               <MiniTile
                 label="Time bias"
                 value={training.timeBias > 0 ? `+${training.timeBias} min` : `${training.timeBias} min`}
-                sub={training.timeBias > 0 ? 'over-estimating' : training.timeBias < 0 ? 'under-estimating' : 'on target'}
+                sub={`${training.timeBias > 0 ? 'over-estimating' : training.timeBias < 0 ? 'under-estimating' : 'on target'} · ${
+                  training.timeBasis === 'door-to-door'
+                    ? `puerta a puerta, ${training.timeSamples}`
+                    : 'contra tiempo de tarea: sin puerta a puerta aún'
+                }`}
               />
               <MiniTile label="Mean abs. error" value={`${training.timeMeanAbsError} min`} />
               <MiniTile
@@ -134,6 +206,11 @@ export default async function VisionAdminPage() {
             <h3 className="mt-8 text-sm font-semibold">Where the model is weakest</h3>
             <p className="text-xs text-slate-400">
               Sorted by how far off it is. Positive bias means it over-scores that dimension — fix the worst ones first.
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {training.dimensionsFrom === 'blind'
+                ? `Solo con las ${training.blind.samples} muestras calificadas a ciegas.`
+                : 'Con correcciones hechas viendo los números de la IA: tienden a darle la razón. Las muestras nuevas se califican a ciegas.'}
             </p>
             <div className="mt-4 space-y-3">
               {training.dimensions.filter((d) => d.samples > 0).map((d) => (

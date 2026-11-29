@@ -57,9 +57,11 @@ export const THUMBNAIL_EDGE_PX = 96;
 
 export interface ArchiveInput {
   analysisId: string;
-  /** Data URLs, in the order they were analysed. */
-  frames: string[];
-  /** Parallel to `frames`, so a stored image keeps knowing what it showed. */
+  /** The frames exactly as the model was sent them, in order. What `full` keeps. */
+  analysed: string[];
+  /** The small copies the browser made, for `thumbnail`. */
+  thumbnails: string[];
+  /** Parallel to `analysed`, so a stored image keeps knowing what it showed. */
   captions?: string[];
   /**
    * Whether the customer agreed their footage may improve the model.
@@ -93,15 +95,22 @@ export async function archiveFrames(input: ArchiveInput): Promise<ArchiveResult>
 
   const expiresAt = new Date(Date.now() + retentionDays() * 24 * 60 * 60 * 1000);
 
+  // `full` used to store whatever the browser sent as archive frames — the
+  // 96px thumbnails — and label them "full". The repetition and resolution
+  // tests need the pixels the model actually saw, and the server already has
+  // them: they are the request.
+  const frames = mode === 'full' ? input.analysed : input.thumbnails;
+
   try {
-    const rows = input.frames.map((frame, position) => ({
+    const rows = frames.map((frame, position) => ({
       analysisId: input.analysisId,
       position,
       caption: input.captions?.[position]?.slice(0, 200) ?? null,
       kind: mode,
       // Thumbnails are produced on the client, which already has a canvas and
       // the decoded frame. Re-decoding here would mean an image library in a
-      // serverless runtime for a job the browser did for free.
+      // serverless runtime for a job the browser did for free. Full frames
+      // are stored as they arrived.
       data: frame,
       expiresAt,
     }));

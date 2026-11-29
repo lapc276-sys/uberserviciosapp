@@ -35,14 +35,14 @@ function getRecognition(): SpeechRecognitionLike | null {
 }
 
 const EXAMPLES = [
-  { say: '“grasa ochenta”', does: 'sets grease to 80' },
-  { say: '“cocina moho 30”', does: 'sets mold on the kitchen' },
+  { say: '“grasa tres”', does: 'grasa, nivel 3' },
+  { say: '“cocina moho dos”', does: 'moho nivel 2, en la cocina' },
   { say: '“doce por diez”', does: 'room size in feet' },
   { say: '“cinco pasos por cuatro”', does: 'room size in paces' },
-  { say: '“todo limpio”', does: 'zeroes the whole room' },
+  { say: '“todo limpio”', does: 'nivel 1 en todo el cuarto' },
   { say: '“siguiente”', does: 'next room' },
   { say: '“borrar”', does: 'removes the room' },
-  { say: '“listo”', does: 'finish correcting' },
+  { say: '“listo”', does: 'ver lo que dijo la IA' },
 ];
 
 export function VoiceControl({
@@ -179,8 +179,8 @@ export function VoiceControl({
           </p>
           <p className="truncate text-xs text-slate-500 dark:text-slate-400">
             {listening
-              ? heard || `Say “grasa ochenta”${currentRoomLabel ? ` · ${currentRoomLabel}` : ''}`
-              : 'Tap the mic and say the level out loud'}
+              ? heard || `Di “grasa tres”${currentRoomLabel ? ` · ${currentRoomLabel}` : ''}`
+              : 'Toca el micrófono y di el nivel en voz alta'}
           </p>
         </div>
 

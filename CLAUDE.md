@@ -482,6 +482,94 @@ Pruebas: `npx tsx --test tests/recordings.test.ts` y, con `DATABASE_URL`,
 `pipeline/.venv/bin/python -m pytest pipeline/tests` (crea y borra su propio
 esquema; no toca las tablas de la app).
 
+### Cada precio guarda con qué se hizo
+
+`lib/vision/provenance.ts`. Cada análisis lleva en `provenance` el modelo
+pedido, el que **contestó** (`version`, la fecha detrás del alias), el
+`system_fingerprint`, el hash del prompt **y de las plantillas de
+instrucciones** (`PROMPT_VERSION`), los ajustes (`config`, `configHash`), el
+hash de las tablas de minutos (`ESTIMATE_VERSION`), el commit (`BUILD_COMMIT`
+desde `next.config.mjs`) y el tamaño real de las fotos enviadas. Además,
+`observations` guarda lo que dijo el modelo **antes** de que el estimador lo
+tocara: `rooms[i].soil` lleva los pisos de las señales del hogar (un plato de
+perro sube el pelo a 40) y no es lo que dijo el modelo.
+
+- **El modelo por defecto sigue siendo el alias `gpt-4o`, a propósito.** Una
+  fecha escrita en el código algún día la retira OpenAI y todas las
+  cotizaciones fallan a la vez. Se fija en `OPENAI_VISION_MODEL` con el
+  nombre que `/admin/vision` muestra que contestó; el panel y el log avisan
+  mientras sea un alias, y el log avisa si el modelo que contesta cambia.
+- **`engineVersion`** junta lo que cambia la respuesta para las mismas fotos
+  (analizador, modelo, prompt, ajustes, tablas), **sin** el fingerprint del
+  proveedor, que cambia cada semana. Es lo que ve un tenant en la API v1
+  (`engine.version`): opaco, para que sepa que el motor cambió sin saber qué
+  proveedor hay debajo.
+- **El navegador no recibe `provenance` ni `observations`**
+  (`/api/vision/analyze` los quita de la respuesta). El piloto los lee del
+  servidor por id.
+- `estimate.ts` lo importa el navegador (`formatDuration`), así que **no
+  calcula hashes**: recibe la procedencia ya hecha del analizador.
+
+### La corrección del piloto es a ciegas
+
+`lib/vision/labeling.ts`, `components/pilot/PilotCapture.tsx`. Antes la
+pantalla abría cada deslizador en el número de la IA con "(AI: 60)" al lado, y
+quien ve 60 dice "más o menos" mucho más que quien tiene que decir cuánta
+grasa ve. Esas correcciones medían cuánto se parece la gente a la IA.
+
+- El limpiador elige **niveles APPA 1–5** sin ver nada de la IA: ni sus
+  números, ni el plan (que nombra sus productos y delata su respuesta). Luego
+  toca **«Ver lo que dijo la IA»** y aparece la comparación. **Lo marcado antes
+  es la etiqueta**: después no se puede cambiar nada, ni a mano ni por voz.
+- La puntuación guardada **sale del nivel en el servidor**: si coincide con el
+  nivel de la IA se guarda el número de la IA (nadie corrigió 62 a 68); si no,
+  el punto medio del nivel. El teléfono dice qué nivel, no qué puntuación ni
+  cuánto coincidió.
+- Cada cuarto lleva `aiIndex`: quitar un cuarto fantasma desalineaba todos los
+  siguientes, y el baño de la persona se comparaba con la cocina de la IA.
+- La predicción de tiempo **no** se enseña antes de escribir lo que se tardó, y
+  el plan del piloto va **sin minutos** (`showTimes={false}`): un objetivo en
+  pantalla es un objetivo al que se trabaja.
+- `onSiteMinutes` (puerta a puerta) se perdía en `/api/pilot/submit` porque el
+  esquema no lo listaba. Ahora se guarda, y el informe compara contra puerta a
+  puerta cuando existe.
+- En `/admin/vision`, los errores por dimensión salen **solo de muestras a
+  ciegas** en cuanto hay una; las antiguas tienden a darle la razón a la IA.
+
+### Repetir y empeorar la foto antes de comparar con personas
+
+`scripts/vision-retest.ts`, `lib/vision/retest.ts`. Las mismas fotos varias
+veces (¿estable?), con detalle alto y a 384 y 256 px (¿importa la
+resolución?). No dice si la IA **acierta**: eso lo dice el set de oro. Pero una
+respuesta inestable vuelve inútil cualquier comparación con personas, y por
+eso esta prueba va primero.
+
+- Necesita las fotos que vio el modelo: `VISION_ARCHIVE_MODE=full` ahora guarda
+  **los fotogramas analizados**. Antes guardaba las miniaturas de 96 px con la
+  etiqueta `full`. Con miniaturas, el script se niega.
+- **Nunca agranda**: no se puede probar por encima de 512 px con fotos de 512.
+  Para eso hace falta capturar más grande, con subida aparte (P1).
+- Cada lectura de fotos archivadas va a `DataAccessLog`.
+- Los cortes (10 % de minutos, 90 % de casillas) son hipótesis con nombre.
+
+### El set de oro: la prueba de la estufa
+
+`docs/ANOTACION.md` (para quien anota) y
+`pipeline/klaudy_pipeline/annotation.py`.
+
+- **El reloj del video para anotar es el de la grabación**, impreso en la
+  esquina: huecos en negro, cada solape de 300 ms una sola vez. Si fuera el del
+  reproductor, cada hueco correría todas las etiquetas siguientes y la
+  comparación mediría el reproductor.
+- Las hojas se importan **enteras o nada**, con todos los errores a la vez.
+  Una hoja corregida es un **lote nuevo**: nada se borra y la evaluación lee el
+  último lote de cada persona.
+- `evaluate` dice **lo que el sistema no produce** (interrupciones,
+  herramientas, suciedad por objeto) en vez de dejarlo en blanco. Y compara a
+  las personas entre sí, porque ese es el techo.
+- `object_words.json` es copia de `lib/workers/objects.ts`, vigilada por
+  `tests/objects-mirror.test.ts`.
+
 ## Convenciones
 
 - **Texto de cara al usuario en español.** Comentarios y nombres en el código,
@@ -537,7 +625,9 @@ graba nada antes de marcar el consentimiento del cliente, que la pausa de
 privacidad parte el video en dos archivos y queda en el registro, y que el
 ZIP lleva exactamente los bytes que el teléfono firmó. Necesita el login de
 admin (`ADMIN_EMAIL`/`ADMIN_PASSWORD`, del entorno o de `.env.local`); sin
-él se salta.
+él se salta. `pilot-blind.spec.ts`, con el mismo login, comprueba que nada de
+la IA está en pantalla antes de calificar, que después no se puede cambiar, y
+que la muestra llega al panel contada como a ciegas.
 
 Si tocas `lib/capture/scene.ts`, `lib/capture/guide.ts` o
 `components/capture/GuidedCapture.tsx`, **ejecútalos**. Un fallo ahí no aparece
