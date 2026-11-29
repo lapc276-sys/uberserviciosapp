@@ -72,6 +72,10 @@ export interface Copy {
   quoteNote: string;
   quoteToggle: string;
   quoteWhy: string;
+  /** The camera, offered at the top of the page as well as in the price card. */
+  heroCtaCamera: string;
+  /** Between the camera and the size form, in the price card. */
+  quoteOrSize: string;
 
   contactTitle: string;
   contactSub: string;
@@ -143,6 +147,8 @@ export const COPY: Record<Locale, Copy> = {
     quoteToggle: '¿Quieres un precio más exacto? Usa la cámara',
     quoteWhy:
       'El recorrido en vídeo ve la suciedad real, no solo el tamaño. Suele dar un precio más justo — para los dos.',
+    heroCtaCamera: 'Precio más exacto con la cámara',
+    quoteOrSize: 'o dime el tamaño',
 
     contactTitle: 'Hablemos',
     contactSub: 'Respondo rápido. Si estoy trabajando, te contesto al terminar.',
@@ -213,6 +219,8 @@ export const COPY: Record<Locale, Copy> = {
     quoteToggle: 'Want a more exact price? Use your camera',
     quoteWhy:
       'The video walkthrough sees how dirty it actually is, not just how big. It usually lands on a fairer price — for both of us.',
+    heroCtaCamera: 'A more exact price with your camera',
+    quoteOrSize: 'or tell me the size',
 
     contactTitle: 'Get in touch',
     contactSub: 'I answer fast. If I am on a job, I get back to you as soon as I finish.',

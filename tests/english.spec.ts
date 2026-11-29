@@ -69,7 +69,7 @@ test.describe('on an English phone', () => {
     const deadline = Date.now() + 200_000;
     while (!(await card.isVisible().catch(() => false))) {
       if (Date.now() > deadline) throw new Error('the room question never appeared');
-      const shoot = page.getByRole('button', { name: /Take it now/ });
+      const shoot = page.getByRole('button', { name: /^Next/ });
       if (await shoot.isVisible().catch(() => false)) await shoot.click({ timeout: 5000 }).catch(() => {});
       await page.waitForTimeout(300);
     }

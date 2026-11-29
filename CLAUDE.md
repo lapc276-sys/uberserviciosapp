@@ -202,6 +202,59 @@ enteros, **con su nombre** en pantalla. Cocina, baños y armario son
 `keepWhole`: nunca se recortan. El tope subió de 24 a 36 fotos
 (`MAX_GUIDED_FRAMES` y `MAX_FRAMES` del servidor van juntos; hay un test).
 
+### El recorrido es un video que primero mira y después guía
+
+Decisión del dueño (29 nov 2026), después de probarlo en su casa. El recorrido
+era una sesión de fotos con un guion escrito de antemano: pedía la ducha
+aunque en ese baño no hubiera ducha, y había que hacer scroll para encontrar
+la cámara.
+
+- **La cámara ocupa todo el teléfono desde que se abre** y se ve como una
+  grabación: un contador `REC 0:12` y "Siguiente" en vez de "Tomar ya". Va
+  montada con un portal en `document.body`. Dentro de la página quedaba 12 px
+  más abajo, por debajo del encabezado y con una franja blanca encima. No la
+  devuelvas al árbol de la página.
+- **El video no se guarda.** Sirve para el precio y nada más: al análisis
+  llegan los mismos fotogramas de siempre. `VISION_ARCHIVE_MODE` sigue con sus
+  tres puertas.
+- **La persona elige por dónde empieza** y a qué cuarto va después
+  (`pendingSpaces`, `moveSpaceNext`). Puede tocarlo o decirlo
+  (`spaceFromSpeech`). Si en 12 s no ha elegido, se sigue por el primero: el
+  recorrido no puede quedarse parado esperando un toque. Al preguntar, el bot
+  **nunca nombra cuartos**, para no elegir uno al oírse a sí mismo. Hay test.
+  Por eso el comentario del cuarto que se deja ("El baño se ve muy bien") no
+  va pegado a "¿A qué espacio vamos ahora?": si se oyera tarde, elegiría el
+  segundo baño. Ese comentario abre la instrucción del cuarto siguiente.
+- **Primero mira, después guía.** El paneo de cada cuarto va a la mirada
+  rápida: una llamada por cuarto, nunca una por paso, con hasta 6 fotogramas
+  en el orden del barrido. El modelo dice en qué fotograma está cada cosa.
+  Los primeros planos salen **solo de lo que vio** con confianza ≥ 0,4
+  (`stepsFromSeen`, `SEEN_STEPS`): si no vio ducha, no la pide.
+- **En un solo sentido.** Los primeros planos siguen el orden en que las cosas
+  aparecieron en el barrido (izquierda → derecha). Detrás van las cosas que el
+  modelo no supo situar, y el suelo siempre al final. Ir de izquierda al
+  centro y otra vez a la izquierda es lo que el dueño llamó "una locura".
+- **El presupuesto de fotos no cambia.** Cada cuarto recibe su parte del plan
+  (`allowance`). Mirar puede gastar menos, nunca más. Si vio más cosas de las
+  que caben, se quedan las de más peso (`priority`). El tope de 36 sigue en
+  pie.
+- **Si la mirada falla, guion fijo.** El cuarto sigue con los pasos de
+  `buildPlan` si no hay respuesta en 12 s, si falta la clave (modo
+  demostración) o si no reconoce nada que guiar. El armario va siempre en su
+  orden: cerrado, abierto, arriba, abajo. La segunda pasada (`fixedPlan`) repite
+  exactamente lo que se filmó, sin mirar ni reordenar.
+- **"Siguiente" se queda con lo que hay delante de la cámara**, igual que
+  "listo". Para saltar se dice "saltar". Por eso ninguna frase del bot puede
+  llevar "listo" ni "siguiente": dice "Ya puedes cerrarlos.", no "Listo,
+  puedes cerrarlos.".
+- El contador de pasos cambia después de mirar (de "1 de 14" a "2 de 13").
+  Es el plan nuevo, no un fallo.
+- Las preguntas siguen haciéndose al salir del cuarto, y solo sobre lo que se
+  vio.
+- El botón de la cámara va **arriba**. En la portada es «Precio más exacto con
+  la cámara», y en el formulario es el primer botón, antes de las
+  habitaciones. El dueño lo buscaba debajo de los botones de tamaño.
+
 ### El bot habla de la foto, sin preguntarle al modelo
 
 `lib/capture/quality.ts`: si la foto sale oscura, pide luz (en Android Chrome
@@ -617,7 +670,11 @@ perderse por el camino como les pasaba en la página de las otras empresas.
 `english.spec.ts` recorre lo mismo en un teléfono en inglés.
 `room-check.spec.ts` comprueba que un cuarto que no estaba (un coche, una
 oficina) se puede quitar y entonces no llega al precio, que se puede repetir,
-y que lo que el cliente señala llega al análisis. El resto de specs
+y que lo que el cliente señala llega al análisis.
+`adaptive.spec.ts` comprueba que la persona elige por dónde empezar, que un
+cuarto se guía solo por lo que se vio y en el orden del barrido, que la cámara
+cabe en la pantalla sin hacer scroll y que el botón de la cámara está arriba.
+El resto de specs
 corren con el navegador en `es-US` (`playwright.config.ts`): leen palabras en
 español de la pantalla, y el recorrido ahora habla el idioma del teléfono.
 `hands-free.spec.ts` graba un trabajo con manos libres sin bucket: que no se

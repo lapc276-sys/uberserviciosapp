@@ -45,6 +45,14 @@ export interface CaptureCopy {
   darkNotice: string;
   takeNow: string;
   retakeThis: string;
+  /** While the room's first look is being read. */
+  looking: string;
+  /** The room chooser, before the first space and between spaces. */
+  chooseFirst: string;
+  chooseNext: string;
+  chooseHint: string;
+  /** The X that closes the full-screen walkthrough. */
+  closeWalk: string;
   dontHave: string;
   skip: string;
   back: (title: string) => string;
@@ -106,33 +114,39 @@ export const COPY: Record<Lang, CaptureCopy> = {
     langQuestion: '¿En qué idioma prefieres que hablemos?',
     phoneLanguageNote: (language) => `Tu teléfono está en ${language}. Por ahora hablo español e inglés.`,
     planTitle: '¿Qué espacios vamos a ver?',
-    planIntro: 'Te voy guiando uno por uno. Yo te digo a dónde apuntar y tomo la foto — tú solo caminas.',
+    planIntro:
+      'Grabas un video mientras caminas y yo te voy diciendo qué enseñar. En cada espacio miro primero qué hay y luego te guío por lo que vi.',
     remove: (space) => `Quitar ${space}`,
     add: (space) => `Añadir ${space}`,
-    planSummary: (steps, photos, minutes) =>
-      `${steps} pasos · ${photos} fotos · unos ${minutes} min caminando. No tienes que pulsar nada: la cámara dispara sola.`,
+    planSummary: (_steps, _photos, minutes) =>
+      `Unos ${minutes} min de video. No tienes que pulsar nada: yo te voy diciendo qué enseñar.`,
     start: 'Empezar el recorrido',
     startShort: 'Empezar',
     opening: 'Abriendo la cámara…',
     pickOne: 'Elige al menos un espacio.',
     replayTitle: 'Repite el mismo recorrido',
     replayIntro: (steps) =>
-      `Los mismos ${steps} pasos, en el mismo orden. Te voy guiando igual que antes — así cada foto del después se compara con la misma foto del antes.`,
+      `Los mismos ${steps} pasos, en el mismo orden. Te voy guiando igual que antes — así cada toma del después se compara con la misma del antes.`,
     denied: 'No diste permiso a la cámara. Pulsa otra vez y acepta, o sube un vídeo que ya tengas.',
     unsupported: 'No pude abrir la cámara en este navegador.',
     retryCamera: 'Reintentar la cámara',
     reopenFailed: 'No pude volver a abrir la cámara.',
     cameraNotReady: 'La cámara todavía no está lista. Espera un segundo.',
     stepCounter: (space, n, total) => `${space} · ${n} de ${total}`,
-    sweeping: 'Grabando el paneo…',
-    settling: 'Quieto… tomando la foto',
-    moving: 'Te veo, sujeta el teléfono quieto',
-    waiting: 'Esperando a que apuntes',
+    sweeping: 'Mirando todo el espacio…',
+    settling: 'Ahí, quieto un segundo…',
+    moving: 'Despacio, sujeta el teléfono',
+    waiting: 'Grabando',
     sayReady: 'di “listo”',
     darkTorchNotice: 'Está oscuro: encendí la linterna',
     darkNotice: 'Está muy oscuro: enciende la luz',
-    takeNow: 'Tomar ya',
-    retakeThis: 'Repetir esta foto',
+    takeNow: 'Siguiente',
+    retakeThis: 'Usar esta toma',
+    looking: 'Déjame ver qué hay…',
+    chooseFirst: '¿Por dónde empezamos?',
+    chooseNext: '¿A qué espacio vamos ahora?',
+    chooseHint: 'Tócalo o dímelo. Si no eliges, sigo por el primero.',
+    closeWalk: 'Cerrar el recorrido',
     dontHave: 'No tengo',
     skip: 'Saltar',
     back: (title) => `Atrás — repetir “${title}”`,
@@ -162,9 +176,9 @@ export const COPY: Record<Lang, CaptureCopy> = {
     pointUnknown: 'No lo reconocí: escríbelo en la nota del final.',
     pointSaved: 'Guardado: se mira en el análisis.',
     reviewTitle: '¿Está todo?',
-    reviewIntro: 'Esto es lo que tengo. Toca cualquier foto para repetirla, o añade un espacio que falte.',
+    reviewIntro: 'Esto es lo que vi. Toca cualquier momento para grabarlo otra vez, o añade un espacio que falte.',
     skipped: (n) => `Te saltaste ${n}:`,
-    noPhotos: 'No se tomó ninguna foto. Repite el recorrido y pulsa “Tomar ya” en cada paso.',
+    noPhotos: 'No se grabó nada. Repite el recorrido y pulsa “Siguiente” en cada paso.',
     continue: 'Continuar',
     startOver: 'Falta un espacio entero — empezar de nuevo',
     chatTitle: 'Ya casi está',
@@ -196,33 +210,39 @@ export const COPY: Record<Lang, CaptureCopy> = {
     langQuestion: 'Which language would you like me to speak?',
     phoneLanguageNote: (language) => `Your phone is set to ${language}. For now I speak English and Spanish.`,
     planTitle: 'Which spaces are we looking at?',
-    planIntro: 'I will guide you one at a time. I tell you where to point and I take the picture — you just walk.',
+    planIntro:
+      'You film a video as you walk and I tell you what to show me. In each space I look first, then guide you by what I saw.',
     remove: (space) => `Remove ${space}`,
     add: (space) => `Add ${space}`,
-    planSummary: (steps, photos, minutes) =>
-      `${steps} steps · ${photos} pictures · about ${minutes} min of walking. You don't have to press anything: the camera takes them by itself.`,
+    planSummary: (_steps, _photos, minutes) =>
+      `About ${minutes} min of video. You don't have to press anything: I tell you what to show me.`,
     start: 'Start the walkthrough',
     startShort: 'Start',
     opening: 'Opening the camera…',
     pickOne: 'Pick at least one space.',
     replayTitle: 'Repeat the same walkthrough',
     replayIntro: (steps) =>
-      `The same ${steps} steps, in the same order. I will guide you just like before — so every "after" picture is compared with the same "before" picture.`,
+      `The same ${steps} steps, in the same order. I will guide you just like before — so every "after" take is compared with the same "before" one.`,
     denied: 'You did not allow the camera. Tap again and accept, or upload a video you already have.',
     unsupported: 'I could not open the camera in this browser.',
     retryCamera: 'Try the camera again',
     reopenFailed: 'I could not reopen the camera.',
     cameraNotReady: 'The camera is not ready yet. Give it a second.',
     stepCounter: (space, n, total) => `${space} · ${n} of ${total}`,
-    sweeping: 'Recording the sweep…',
-    settling: 'Hold still… taking it',
-    moving: 'I can see you — hold the phone still',
-    waiting: 'Waiting for you to aim',
+    sweeping: 'Looking at the whole space…',
+    settling: 'There — hold it a second…',
+    moving: 'Slowly — hold the phone steady',
+    waiting: 'Recording',
     sayReady: 'say “ready”',
     darkTorchNotice: 'It is dark: I turned on the flashlight',
     darkNotice: 'It is very dark: turn on the light',
-    takeNow: 'Take it now',
-    retakeThis: 'Retake this one',
+    takeNow: 'Next',
+    retakeThis: 'Use this take',
+    looking: 'Let me see what is here…',
+    chooseFirst: 'Where do we start?',
+    chooseNext: 'Where do we go now?',
+    chooseHint: 'Tap it or tell me. If you don’t pick, I go on with the first one.',
+    closeWalk: 'Close the walkthrough',
     dontHave: 'I don’t have one',
     skip: 'Skip',
     back: (title) => `Back — redo “${title}”`,
@@ -252,9 +272,9 @@ export const COPY: Record<Lang, CaptureCopy> = {
     pointUnknown: "I didn't recognise it: write it in the note at the end.",
     pointSaved: 'Saved: it is looked at in the analysis.',
     reviewTitle: 'Is that everything?',
-    reviewIntro: 'This is what I have. Tap any picture to retake it, or add a space that is missing.',
+    reviewIntro: 'This is what I saw. Tap any moment to film it again, or add a space that is missing.',
     skipped: (n) => `You skipped ${n}:`,
-    noPhotos: 'No pictures were taken. Redo the walkthrough and press “Take it now” at each step.',
+    noPhotos: 'Nothing was recorded. Do the walkthrough again and press “Next” at each step.',
     continue: 'Continue',
     startOver: 'A whole space is missing — start over',
     chatTitle: 'Almost done',

@@ -86,7 +86,7 @@ test('answers in the rooms and the closing chat reach the price and the message'
   const deadline = Date.now() + 200_000;
   while (!(await questions.isVisible().catch(() => false))) {
     if (Date.now() > deadline) throw new Error('the room questions never appeared');
-    const shoot = page.getByRole('button', { name: /Tomar ya/ });
+    const shoot = page.getByRole('button', { name: /^Siguiente/ });
     if (await shoot.isVisible().catch(() => false)) await shoot.click({ timeout: 5000 }).catch(() => {});
     await page.waitForTimeout(300);
   }

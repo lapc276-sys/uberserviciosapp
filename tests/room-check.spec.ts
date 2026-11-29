@@ -51,12 +51,14 @@ async function openWalk(page: Page, remove: string[]) {
   await page.getByRole('button', { name: /Empezar el recorrido/ }).click();
 }
 
-/** Presses "Tomar ya" until `until` shows up. */
+/** Presses "Siguiente" until `until` shows up, taking the first room whenever the chooser asks. */
 async function shootUntil(page: Page, until: ReturnType<Page['getByText']>, what: string) {
   const deadline = Date.now() + 200_000;
   while (!(await until.isVisible().catch(() => false))) {
     if (Date.now() > deadline) throw new Error(`${what} never appeared`);
-    const shoot = page.getByRole('button', { name: /Tomar ya|Repetir esta/ });
+    const choose = page.getByTestId('choose-space').getByRole('button').first();
+    if (await choose.isVisible().catch(() => false)) await choose.click({ timeout: 5000 }).catch(() => {});
+    const shoot = page.getByRole('button', { name: /^Siguiente|Usar esta toma/ });
     if (await shoot.isVisible().catch(() => false)) await shoot.click({ timeout: 5000 }).catch(() => {});
     await page.waitForTimeout(300);
   }

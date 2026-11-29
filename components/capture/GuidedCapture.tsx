@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, Check, ChevronLeft, ChevronRight, Minus, Plus, RotateCcw, SkipForward, Mic, AlertTriangle } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Camera, Check, ChevronLeft, ChevronRight, Minus, Plus, RotateCcw, SkipForward, Mic, AlertTriangle, Loader2, X } from 'lucide-react';
 import { encodeToBudget, FRAME_BUDGET_CHARS, TOTAL_BUDGET_CHARS } from '@/lib/vision/frames';
 import {
   SPACE_TEMPLATES,
@@ -15,6 +16,12 @@ import {
   planFrameCount,
   MAX_GUIDED_FRAMES,
   MAX_SPACES,
+  SEEN_STEPS,
+  moveSpaceNext,
+  pendingSpaces,
+  spaceFromSpeech,
+  stepsFromSeen,
+  templateKeyOf,
   type CaptureStep,
   type SpaceSelection,
 } from '@/lib/capture/guide';
@@ -24,6 +31,7 @@ import {
   COMMANDS,
   PRODUCT_LABELS,
   SAY_CHAT,
+  SAY_CHOOSE,
   TIME_LABELS,
   TOOLS_LABELS,
   WHEN_LABELS,
@@ -71,6 +79,18 @@ import { REPAIR, depthChoicesFrom, noteFrom, repairNote, repairsFrom } from '@/l
 
 /**
  * A walkthrough the app leads, instead of a video the person guesses at.
+ *
+ * It is filmed as a video (owner's decision, 29 nov 2026): the camera fills
+ * the screen from the moment it opens, a REC counter runs, and nothing on the
+ * screen talks about taking photos. Underneath, the moments worth pricing are
+ * still picked from the stream as the person points — the model reads stills,
+ * and a whole video would be hundreds of megabytes up a phone connection.
+ * Nothing of the video is kept or uploaded beyond those moments.
+ *
+ * Each space starts where the person chooses, is looked at first (the pan,
+ * read once by the scout), and is then guided by what was seen, in the order
+ * it sits along the sweep — see stepsFromSeen in lib/capture/guide.ts. When
+ * the look fails, the fixed script carries on.
  *
  * The camera opens once and runs continuously. The phone says what to point
  * at, watches the stream, and takes the shot itself the moment the view has
@@ -162,6 +182,10 @@ type Stage =
   | 'plan'
   | 'starting'
   | 'guiding'
+  /** The room's first look is being read by the scout; the camera stays live. */
+  | 'looking'
+  /** "¿Por dónde empezamos?" — before the first space and between spaces. */
+  | 'choose'
   | 'questions'
   | 'review'
   | 'chat'
@@ -211,6 +235,44 @@ const LEAD_IN_MS = 1200;
 
 /** A pan samples across this window, then keeps the most different frames. */
 const PAN_WINDOW_MS = 7000;
+
+/**
+ * How long the first look of a room may take before the walk carries on with
+ * the fixed script. The person is standing in the doorway with the camera
+ * live; past this, a slow network is costing them more than the guidance is
+ * worth.
+ */
+const LOOK_TIMEOUT_MS = 12000;
+
+/** Frames of a sweep sent to the scout, in the order filmed. */
+const SCOUT_FRAMES = 6;
+
+/**
+ * The room chooser waits this long after asking, then carries on with the
+ * first space left. A walkthrough must still finish with nobody touching the
+ * phone.
+ */
+const CHOOSE_TIMEOUT_MS = 12000;
+
+/** Up to `n` items spread evenly from first to last, in their order. */
+function evenly<T>(items: T[], n: number): T[] {
+  if (items.length <= n) return items;
+  return Array.from({ length: n }, (_, i) => items[Math.round((i * (items.length - 1)) / (n - 1))]);
+}
+
+/** "1:05" — the REC counter. */
+function clock(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/** What the scout found, as far as guidance needs it. */
+interface SeenLite {
+  name: string;
+  confidence: number;
+  frame?: number;
+}
 
 /**
  * After asking for light, how long a step waits for it before shooting what
@@ -385,10 +447,38 @@ export function GuidedCapture({
   /** How the last closing answer arrived — by voice, the chat moves on by itself. */
   const chatVia = useRef<'voice' | 'touch' | null>(null);
   const [error, setError] = useState('');
+  /** Where the next space starts while the room chooser is open. */
+  const [chooseAt, setChooseAt] = useState<number | null>(null);
+  const chooseAtRef = useRef<number | null>(null);
+  chooseAtRef.current = chooseAt;
+  /** Voice answers to the chooser count only after its question has been said. */
+  const chooseListenFrom = useRef(0);
+  /** When the camera opened, for the REC counter. */
+  const [walkStartedAt, setWalkStartedAt] = useState<number | null>(null);
+  const [recSeconds, setRecSeconds] = useState(0);
+  /**
+   * Close-ups each space was given by the plan. The first look may find less
+   * to film than that, never more: the frame budget was divided by the plan.
+   */
+  const allowanceRef = useRef<Map<string, number>>(new Map());
+  /** Spaces already looked at, so a retake of their pan does not rebuild them. */
+  const adaptedRef = useRef<Set<string>>(new Set());
+  /** Bumped to forget a look still in flight when the walk is closed or redone. */
+  const lookToken = useRef(0);
+  /** The root of the walkthrough, scrolled back into view when the camera closes. */
+  const rootRef = useRef<HTMLDivElement | null>(null);
 
   const plan = buildPlan(selection);
   const totalSpaces = Object.values(selection).reduce((a, b) => a + b, 0);
   const current = steps[index];
+
+  /**
+   * What asynchronous continuations read: a look that comes back after ten
+   * seconds must see the steps and answers as they are then, not as they were
+   * when it was sent.
+   */
+  const latest = useRef({ steps, scouted, answers, mismatch });
+  latest.current = { steps, scouted, answers, mismatch };
 
   // Fixed by the plan before the first shot, so every frame in one walkthrough
   // is encoded to the same ceiling and the whole set fits. Divides by frames
@@ -498,18 +588,27 @@ export function GuidedCapture({
    * acceptable behaviour in a basement with no signal.
    */
   const scoutSpace = useCallback(
-    async (spaceKey: string, roomType: string, spaceLabel: string, frames: string[]) => {
-      if (frames.length === 0) return;
+    async (
+      spaceKey: string,
+      roomType: string,
+      spaceLabel: string,
+      frames: string[],
+      signal?: AbortSignal,
+    ): Promise<{ objects: SeenLite[]; mismatch: boolean } | null> => {
+      if (frames.length === 0) return null;
       try {
         const res = await fetch('/api/vision/scout', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ frames, roomType, serviceSlug, lang: langRef.current }),
+          signal,
         });
         const { data } = await readJson<{
           questions?: RoomQuestion[];
           remark?: string | null;
           mismatch?: { saw: RoomType | 'none' };
+          objects?: SeenLite[];
+          scouted?: boolean;
         }>(res);
         // Not the room asked for: no questions and no remark about it — only
         // the fact, said as the room is left (or shown at the review if the
@@ -517,7 +616,7 @@ export function GuidedCapture({
         if (data?.mismatch?.saw) {
           const saw = data.mismatch.saw;
           setMismatch((prev) => ({ ...prev, [spaceKey]: saw }));
-          return;
+          return { objects: [], mismatch: true };
         }
         // A re-filmed space that is now the right room clears the notice.
         setMismatch((prev) => {
@@ -533,8 +632,17 @@ export function GuidedCapture({
           q.kind === 'repair' ? { ...q, id: `${spaceKey}:${REPAIR}`, place: spaceLabel } : q,
         );
         if (questions.length) setScouted((prev) => ({ ...prev, [spaceKey]: questions }));
+        // Only a look that actually happened guides anything: no key, no
+        // signal, or a reply from before positions existed means the fixed
+        // script, not an empty room.
+        if (!data?.scouted) return null;
+        const objects = Array.isArray(data.objects)
+          ? data.objects.filter((o) => typeof o?.name === 'string' && typeof o?.confidence === 'number')
+          : [];
+        return { objects, mismatch: false };
       } catch {
         // Deliberately silent — see above.
+        return null;
       }
     },
     [serviceSlug],
@@ -573,10 +681,107 @@ export function GuidedCapture({
     [serviceSlug, talk],
   );
 
-  const advanceRef = useRef<(action: 'capture' | 'skip', collected?: string[]) => void>(() => {});
+  const advanceRef = useRef<(action: 'capture' | 'skip', collected?: string[], scoutFrames?: string[]) => void>(
+    () => {},
+  );
+
+  /**
+   * Where the walk goes after a step: the room's questions as it is left, the
+   * room chooser when more than one space is still to film, the review at the
+   * end, or simply the next step. `gate: false` after the questions have been
+   * shown, so leaving them unanswered does not bring them straight back.
+   */
+  const proceed = useCallback(
+    (next: number, from: CaptureStep, { gate = true }: { gate?: boolean } = {}) => {
+      const { steps: list, scouted: asked, answers: answered, mismatch: wrong } = latest.current;
+      const leavingSpace = list[next]?.spaceKey !== from.spaceKey;
+      const pending = asked[from.spaceKey];
+
+      // Questions are asked as a room is left, not as it is entered: the
+      // person is still standing in the room being asked about.
+      // Only when something is still open. Depth questions are keyed by room
+      // type, so the second bathroom's "¿la ducha a fondo?" was answered in the
+      // first — stopping somebody to show them a card with nothing to answer
+      // is the conversation stalling. And a room that was not the room asked
+      // for stops here too, to say so while the person is still standing
+      // where they filmed it.
+      if (gate && leavingSpace && (wrong[from.spaceKey] || pending?.some((q) => answered[q.id] === undefined))) {
+        setGateNext(next);
+        setHeard('');
+        setStage('questions');
+        return;
+      }
+
+      // Leaving a room with nothing to ask: its remark, if any, opens the next
+      // instruction ("El baño se ve muy bien. Desde la puerta, haz un paneo…").
+      // Never the room chooser's question: the remark names the room just
+      // left, and a late echo of "el baño" there would choose the second one.
+      const remark = gate && leavingSpace ? takeRemark(from.spaceKey) : undefined;
+
+      if (next >= list.length) {
+        stopStream();
+        stopVoice();
+        talk([remark, SAY_CHAT[langRef.current].done].filter(Boolean).join(' '));
+        setStage('review');
+        return;
+      }
+      prefaceRef.current = remark ?? null;
+      // A replayed "after" pass keeps the order of the "before": frame i has
+      // to show what frame i showed.
+      if (leavingSpace && !fixedPlan?.length && pendingSpaces(list, next).length > 1) {
+        setChooseAt(next);
+        setStage('choose');
+        return;
+      }
+      setIndex(next);
+      setStage('guiding');
+    },
+    [takeRemark, stopStream, stopVoice, talk, fixedPlan],
+  );
+
+  /**
+   * After a room's pan: read it once, build the room's close-ups from what is
+   * there, and carry on. A room that is not the room asked for stops right
+   * here, to be filmed again or removed, instead of guiding somebody around a
+   * car. Anything that goes wrong carries on with the fixed script.
+   */
+  const lookThenGuide = useCallback(
+    async (pan: CaptureStep, at: number, frames: string[]) => {
+      const token = ++lookToken.current;
+      setStage('looking');
+      talk(SAY_CHOOSE[langRef.current].looking);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), LOOK_TIMEOUT_MS);
+      const seen = await scoutSpace(pan.spaceKey, pan.roomType, pan.spaceLabel, frames, controller.signal);
+      clearTimeout(timer);
+      // Closed, redone or moved on while it was looking: this answer is about nothing now.
+      if (token !== lookToken.current || stageRef.current !== 'looking') return;
+      adaptedRef.current.add(pan.spaceKey);
+
+      if (seen?.mismatch) {
+        setGateNext(at + 1);
+        setHeard('');
+        setStage('questions');
+        return;
+      }
+
+      if (seen) {
+        const list = latest.current.steps;
+        const own = list.filter((s, i) => i > at && s.spaceKey === pan.spaceKey).length;
+        const guided = stepsFromSeen(pan, seen.objects, allowanceRef.current.get(pan.spaceKey) ?? own);
+        if (guided) {
+          const next = [...list.slice(0, at + 1), ...guided, ...list.slice(at + 1).filter((s) => s.spaceKey !== pan.spaceKey)];
+          latest.current = { ...latest.current, steps: next };
+          setSteps(next);
+        }
+      }
+      proceed(at + 1, pan);
+    },
+    [scoutSpace, proceed, talk],
+  );
 
   const advance = useCallback(
-    (action: 'capture' | 'skip', collected?: string[]) => {
+    (action: 'capture' | 'skip', collected?: string[], scoutFrames?: string[]) => {
       const step = steps[index];
       if (!step) return;
 
@@ -599,10 +804,27 @@ export function GuidedCapture({
         const after = wordsFor(step, langRef.current).after;
         if (after) talk(after);
 
-        // The pan is the only step that sees the whole room, so it is the one
-        // worth asking the model about. Fired and not awaited.
-        if (step.mode === 'pan') void scoutSpace(step.spaceKey, step.roomType, step.spaceLabel, frames);
         if (step.pointed) void identifyPointed(step, frames);
+
+        // The pan is the only step that sees the whole room, so it is the one
+        // worth asking the model about. On a first pass through a room that
+        // can be guided, the walk waits for the answer and is built from it;
+        // otherwise (a retake, a replayed "after", a closet) it is fired and
+        // not awaited, as before.
+        if (step.mode === 'pan') {
+          const look = scoutFrames?.length ? scoutFrames : frames;
+          const guidable =
+            retakeOf === null &&
+            !fixedPlan?.length &&
+            Boolean(SEEN_STEPS[templateKeyOf(step.spaceKey)]) &&
+            !adaptedRef.current.has(step.spaceKey);
+          if (guidable) {
+            setError('');
+            void lookThenGuide(step, index, look);
+            return;
+          }
+          void scoutSpace(step.spaceKey, step.roomType, step.spaceLabel, look);
+        }
       }
 
       // Pointing at nothing after all: the step was never part of the plan.
@@ -619,42 +841,9 @@ export function GuidedCapture({
         return;
       }
 
-      const next = index + 1;
-
-      // Questions are asked as a room is left, not as it is entered: by now
-      // the scout has had the whole room's worth of steps to come back, so
-      // nobody waits, and the person is still standing in the room being
-      // asked about.
-      const leavingSpace = steps[next]?.spaceKey !== step.spaceKey;
-      const pending = scouted[step.spaceKey];
-      // Only when something is still open. Depth questions are keyed by room
-      // type, so the second bathroom's "¿la ducha a fondo?" was answered in the
-      // first — stopping somebody to show them a card with nothing to answer,
-      // and waiting for them to say "seguir", is the conversation stalling.
-      // And a room that was not the room asked for stops here too, to say so
-      // while the person is still standing where they filmed it.
-      if (leavingSpace && (mismatch[step.spaceKey] || pending?.some((q) => answers[q.id] === undefined))) {
-        setGateNext(next);
-        setHeard('');
-        setStage('questions');
-        return;
-      }
-
-      // Leaving a room with nothing to ask: its remark, if any, opens the
-      // next instruction instead ("La cocina se ve muy bien… Ahora el baño").
-      const remark = leavingSpace ? takeRemark(step.spaceKey) : undefined;
-
-      if (next >= steps.length) {
-        stopStream();
-        stopVoice();
-        talk([remark, SAY_CHAT[langRef.current].done].filter(Boolean).join(' '));
-        setStage('review');
-      } else {
-        prefaceRef.current = remark ?? null;
-        setIndex(next);
-      }
+      proceed(index + 1, step);
     },
-    [index, steps, grabFrame, stopStream, stopVoice, retakeOf, scouted, scoutSpace, identifyPointed, mismatch, answers, takeRemark, talk],
+    [index, steps, grabFrame, stopStream, stopVoice, retakeOf, scoutSpace, identifyPointed, talk, fixedPlan, lookThenGuide, proceed],
   );
 
   /** Closes the question card and puts the walkthrough back where it was. */
@@ -662,16 +851,113 @@ export function GuidedCapture({
     const next = gateNext ?? index + 1;
     setGateNext(null);
     lastAnswerVia.current = null;
-    if (next >= steps.length) {
-      stopStream();
-      stopVoice();
-      talk(SAY_CHAT[langRef.current].done);
-      setStage('review');
-    } else {
+    const from = steps[index];
+    if (!from) return;
+    proceed(next, from, { gate: false });
+  }, [gateNext, index, steps, proceed]);
+
+  /** "¿Por dónde empezamos?" answered: that space's steps come next. */
+  const chooseSpace = useCallback(
+    (spaceKey: string, auto = false) => {
+      const at = chooseAtRef.current;
+      if (stageRef.current !== 'choose' || at === null) return;
+      const list = moveSpaceNext(latest.current.steps, at, spaceKey);
+      latest.current = { ...latest.current, steps: list };
+      setSteps(list);
+      setChooseAt(null);
+      // Chosen for them after the wait: said, so nobody wonders why the
+      // bathroom came first. A tapped choice needs no confirmation. Either
+      // way the remark about the room just left, kept back from the question,
+      // goes first.
+      if (auto && list[at]) {
+        const step = list[at];
+        const starting = SAY_CHOOSE[langRef.current].starting(
+          theSpace(step.roomType, wordsFor(step, langRef.current).spaceLabel, langRef.current),
+        );
+        prefaceRef.current = [prefaceRef.current, starting].filter(Boolean).join(' ');
+      }
+      setIndex(at);
       setStage('guiding');
-      setIndex(next);
+    },
+    [],
+  );
+  const chooseRef = useRef(chooseSpace);
+  chooseRef.current = chooseSpace;
+
+  /**
+   * Asks where to go, and goes on with the first space left if nobody answers.
+   * Only the question is said here. Whatever else is pending (the remark about
+   * the room just left) waits for the next instruction, because what is heard
+   * here picks a room and a remark is full of rooms: "El baño se ve muy bien",
+   * "the toilet", "los azulejos de la cocina".
+   */
+  useEffect(() => {
+    if (stage !== 'choose' || chooseAt === null) return;
+    const line = chooseAt === 0 ? SAY_CHOOSE[langRef.current].first : SAY_CHOOSE[langRef.current].next;
+    talk(line);
+    setRemarkShown(null);
+    const speechMs = estimateSpeechMs(line);
+    chooseListenFrom.current = Date.now() + speechMs + LEAD_IN_MS;
+    const timer = setTimeout(() => {
+      const first = pendingSpaces(latest.current.steps, chooseAt)[0];
+      if (first) chooseRef.current(first.spaceKey, true);
+    }, speechMs + CHOOSE_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [stage, chooseAt, talk]);
+
+  /** Closes the full-screen camera: back to the review when retaking, else to the start. */
+  const closeWalk = useCallback(() => {
+    lookToken.current += 1;
+    stopStream();
+    stopVoice();
+    stopSpeaking();
+    setChooseAt(null);
+    setGateNext(null);
+    setNotice(null);
+    if (retakeOf !== null) {
+      setRetakeOf(null);
+      setStage('review');
+      return;
     }
-  }, [gateNext, index, steps.length, stopStream, stopVoice]);
+    setSteps([]);
+    setShots([]);
+    setIndex(0);
+    setWalkStartedAt(null);
+    setStage('plan');
+  }, [retakeOf, stopStream, stopVoice]);
+
+  const fullScreen = stage === 'guiding' || stage === 'looking' || stage === 'questions' || stage === 'choose';
+
+  // The page behind the camera must not scroll under somebody's thumb.
+  useEffect(() => {
+    if (!fullScreen || typeof document === 'undefined') return;
+    const before = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = before;
+    };
+  }, [fullScreen]);
+
+  // The REC counter, while the camera is up.
+  useEffect(() => {
+    if (!fullScreen || walkStartedAt === null) return;
+    const tick = () => setRecSeconds(Math.max(0, (Date.now() - walkStartedAt) / 1000));
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [fullScreen, walkStartedAt]);
+
+  // Out of the camera and back on the page: show where things continue.
+  useEffect(() => {
+    if (stage === 'review') rootRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }, [stage]);
+
+  // The plan an "after" pass replays is the one actually walked — rooms in
+  // the order chosen, close-ups as built from what was seen.
+  useEffect(() => {
+    if (steps.length && stage !== 'plan' && stage !== 'starting') onPlan?.(steps);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [steps]);
 
   advanceRef.current = advance;
   resumeRef.current = resumeFromQuestions;
@@ -853,10 +1139,10 @@ export function GuidedCapture({
     let panExtraMs = 0;
     let torchOn = false;
 
-    const finishStep = (frames?: string[]) => {
+    const finishStep = (frames?: string[], scoutFrames?: string[]) => {
       if (done) return;
       done = true;
-      advanceRef.current('capture', frames);
+      advanceRef.current('capture', frames, scoutFrames);
     };
 
     const lightTorch = () => {
@@ -930,7 +1216,12 @@ export function GuidedCapture({
           // than returning three photographs of the same cupboard — choosing
           // only among the ones that are lit and in focus, or a fast swing
           // wins by being the most "different" blur.
-          finishStep(spreadPick(usablePanFrames(panBuffer, current.frames), current.frames));
+          // The scout reads the whole sweep, in the order it was filmed, so it
+          // can say where along it each thing sits; the analysis keeps only
+          // the most different few.
+          const lit = panBuffer.filter((sample) => !sample.dark);
+          const sweep = evenly((lit.length ? lit : panBuffer).map((sample) => sample.frame), SCOUT_FRAMES);
+          finishStep(spreadPick(usablePanFrames(panBuffer, current.frames), current.frames), sweep);
         }
         return;
       }
@@ -1031,6 +1322,15 @@ export function GuidedCapture({
         chatAnswerRef.current(transcript);
         return;
       }
+      // "La cocina", "el baño dos": only spaces still to film, and only once
+      // the question has been said. Nothing said in this stage names a room.
+      if (stageRef.current === 'choose') {
+        if (Date.now() < chooseListenFrom.current) return;
+        setHeard(transcript);
+        const key = spaceFromSpeech(transcript, pendingSpaces(latest.current.steps, chooseAtRef.current ?? 0));
+        if (key) chooseRef.current(key);
+        return;
+      }
       if (stageRef.current !== 'guiding') return;
 
       // The same grace period the shutter honours. A command arriving before
@@ -1104,6 +1404,7 @@ export function GuidedCapture({
       }
 
       setSteps(built.steps);
+      latest.current = { ...latest.current, steps: built.steps };
       onPlan?.(built.steps);
       setShots([]);
       setIndex(0);
@@ -1113,7 +1414,22 @@ export function GuidedCapture({
       remarksRef.current = {};
       toldRemarks.current = new Set();
       prefaceRef.current = null;
-      setStage('guiding');
+      // Each space's share of the frames, as the plan divided them; a room's
+      // first look may use less of it, never more.
+      const allowance = new Map<string, number>();
+      for (const step of built.steps) {
+        if (step.mode !== 'pan') allowance.set(step.spaceKey, (allowance.get(step.spaceKey) ?? 0) + 1);
+      }
+      allowanceRef.current = allowance;
+      adaptedRef.current = new Set();
+      lookToken.current += 1;
+      setWalkStartedAt(Date.now());
+      if (!fixedPlan?.length && pendingSpaces(built.steps, 0).length > 1) {
+        setChooseAt(0);
+        setStage('choose');
+      } else {
+        setStage('guiding');
+      }
       startVoice();
     } catch (err) {
       const name = err instanceof Error ? err.name : '';
@@ -1213,6 +1529,9 @@ export function GuidedCapture({
     if (first < 0) return;
     setShots((prev) => prev.filter((s) => s.step.spaceKey !== key));
     forgetSpace(key);
+    // Filmed again from its pan, so it is looked at again.
+    adaptedRef.current.delete(key);
+    lookToken.current += 1;
     setGateNext(null);
     setError('');
     setStage('guiding');
@@ -1472,226 +1791,292 @@ export function GuidedCapture({
     );
   }
 
-  if (stage === 'guiding' || stage === 'questions') {
+  if (fullScreen) {
     const words = current ? wordsFor(current, lang) : null;
-    return (
-      <div className="space-y-3">
-        <div className="relative overflow-hidden rounded-2xl bg-slate-900 aspect-[3/4]">
-          <video ref={videoRef} playsInline muted className="h-full w-full object-cover" />
+    const choices = stage === 'choose' && chooseAt !== null ? pendingSpaces(steps, chooseAt) : [];
+    const sheet = stage === 'questions' || stage === 'choose';
+    /* The camera fills the phone from the moment it opens, like the phone's
+       own camera app: nobody should have to scroll to find the viewfinder
+       while holding a fridge door open. Everything during the walk — the room
+       chooser, the questions — appears over it. Mounted on <body>, because a
+       fixed layer inside the page sits under the page's sticky header and
+       inside whatever box the page puts it in. */
+    return createPortal(
+      <div
+        className="fixed inset-0 z-[70] flex flex-col bg-black text-white"
+        role="dialog"
+        aria-modal="true"
+        aria-label={copy.closeWalk}
+        data-testid="walkthrough"
+      >
+        <div className="relative min-h-0 flex-1 overflow-hidden">
+          <video ref={videoRef} playsInline muted className="absolute inset-0 h-full w-full object-cover" />
 
-          <div className="absolute inset-x-0 top-0 bg-gradient-to-b from-black/80 to-transparent p-4">
-            <p className="text-xs font-medium uppercase tracking-wide text-white/70">
-              {copy.stepCounter(words?.spaceLabel ?? '', index + 1, steps.length)}
-            </p>
-            {/* The remark about the room just left, while it is being said. */}
-            {remarkShown && stage === 'guiding' && (
-              <p className="mt-1 text-sm leading-snug text-white/80">“{remarkShown}”</p>
-            )}
-            <p className="mt-1 text-xl font-semibold leading-snug text-white">{words?.spoken}</p>
-            {notice && (
-              <p className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-amber-500/90 px-2.5 py-1 text-sm font-medium text-black">
-                <AlertTriangle className="h-4 w-4" /> {notice}
-              </p>
+          <div className="absolute inset-x-0 top-0 bg-gradient-to-b from-black/85 via-black/50 to-transparent px-4 pb-10 pt-[max(0.75rem,env(safe-area-inset-top))]">
+            <div className="flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={closeWalk}
+                aria-label={copy.closeWalk}
+                className="grid h-10 w-10 place-items-center rounded-full bg-white/15"
+              >
+                <X className="h-5 w-5" />
+              </button>
+              {/* It is a video: the counter says so, the way a camera app does. */}
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-2.5 py-1 text-xs font-semibold tabular-nums"
+                data-testid="rec"
+              >
+                <span className="h-2 w-2 animate-pulse rounded-full bg-white" /> REC {clock(recSeconds)}
+              </span>
+            </div>
+            {stage !== 'choose' && words && (
+              <>
+                <p className="mt-3 text-xs font-medium uppercase tracking-wide text-white/70">
+                  {copy.stepCounter(words.spaceLabel, index + 1, steps.length)}
+                </p>
+                {/* The remark about the room just left, while it is being said. */}
+                {remarkShown && stage === 'guiding' && (
+                  <p className="mt-1 text-sm leading-snug text-white/80">“{remarkShown}”</p>
+                )}
+                <p className="mt-1 text-xl font-semibold leading-snug">
+                  {stage === 'looking' ? copy.looking : words.spoken}
+                </p>
+                {notice && stage === 'guiding' && (
+                  <p className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-amber-500/90 px-2.5 py-1 text-sm font-medium text-black">
+                    <AlertTriangle className="h-4 w-4" /> {notice}
+                  </p>
+                )}
+              </>
             )}
           </div>
 
           {/* What the app is doing right now. Without this the camera looks
               frozen while it waits, and people start pressing things. */}
-          <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/80 to-transparent p-3">
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-white ${
-                watching === 'settling' ? 'bg-emerald-600' : 'bg-white/15'
-              }`}
-            >
+          {(stage === 'guiding' || stage === 'looking') && (
+            <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/80 to-transparent p-3">
               <span
-                className={`h-2 w-2 rounded-full ${
-                  watching === 'waiting' ? 'bg-white/70' : 'animate-pulse bg-white'
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-white ${
+                  stage === 'guiding' && watching === 'settling' ? 'bg-emerald-600' : 'bg-white/15'
                 }`}
-              />
-              {current?.mode === 'pan'
-                ? copy.sweeping
-                : watching === 'settling'
-                  ? copy.settling
-                  : watching === 'moving'
-                    ? copy.moving
-                    : copy.waiting}
-            </span>
-            {voiceOn && (
-              <span className="inline-flex items-center gap-1 text-xs text-white/60">
-                <Mic className="h-3.5 w-3.5" />
-                {heard ? `“${heard}”` : copy.sayReady}
+              >
+                {stage === 'looking' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <span className={`h-2 w-2 rounded-full ${watching === 'waiting' ? 'bg-white/70' : 'animate-pulse bg-white'}`} />
+                )}
+                {stage === 'looking'
+                  ? copy.looking
+                  : current?.mode === 'pan'
+                    ? copy.sweeping
+                    : watching === 'settling'
+                      ? copy.settling
+                      : watching === 'moving'
+                        ? copy.moving
+                        : copy.waiting}
               </span>
-            )}
-          </div>
+              {voiceOn && stage === 'guiding' && (
+                <span className="inline-flex items-center gap-1 text-xs text-white/60">
+                  <Mic className="h-3.5 w-3.5" />
+                  {heard ? `“${heard}”` : copy.sayReady}
+                </span>
+              )}
+            </div>
+          )}
 
           <div
             className="absolute bottom-0 left-0 h-1 bg-brand-500 transition-all"
-            style={{ width: `${(index / steps.length) * 100}%` }}
+            style={{ width: `${(index / Math.max(1, steps.length)) * 100}%` }}
           />
-        </div>
 
-        {error && <p className="text-sm text-red-600">{error}</p>}
+          {sheet && (
+            <div className="absolute inset-x-0 bottom-0 max-h-[80%] space-y-3 overflow-y-auto rounded-t-3xl bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-slate-900 shadow-2xl dark:bg-slate-900 dark:text-white">
+              {error && <p className="text-sm text-red-600">{error}</p>}
 
-        {/* What the camera just saw, asked about before leaving the room.
-            Every question here was generated from objects actually detected
-            in this room — see lib/vision/upsell.ts — because a question about
-            an oven in a kitchen with no oven teaches the customer that the
-            price is guesswork too. */}
-        {/* The room asked for is not the room in the frames: say what it
-            looks like instead, and let them re-film it or drop it. Dropped,
-            it is never priced — the answer to an office with no kitchen in
-            the middle of a pitch. */}
-        {stage === 'questions' && gateNext !== null && gateSpace && gateMismatch && (
-          <div className="space-y-3 rounded-2xl border-2 border-amber-500 bg-amber-50 p-4 dark:bg-amber-950/30" data-testid="room-mismatch">
-            <p className="flex items-start gap-2 text-base font-semibold text-amber-950 dark:text-amber-100">
-              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
-              {copy.mismatchTitle(gateMismatch === 'none' ? null : aRoom(gateMismatch, lang))}
-            </p>
-            <p className="text-sm text-amber-900 dark:text-amber-200">
-              {copy.mismatchBody(theSpace(gateSpace.roomType, wordsFor(gateSpace, lang).spaceLabel, lang))}
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => redoSpace(gateSpace.spaceKey)}
-                className="min-h-[52px] rounded-xl bg-amber-600 px-2 text-sm font-semibold text-white"
-              >
-                {copy.redoSpace(wordsFor(gateSpace, lang).spaceLabel)}
-              </button>
-              <button
-                type="button"
-                onClick={() => dropSpace(gateSpace.spaceKey)}
-                className="min-h-[52px] rounded-xl border-2 border-amber-600 px-2 text-sm font-semibold text-amber-900 dark:text-amber-100"
-              >
-                {copy.dropSpace(wordsFor(gateSpace, lang).spaceLabel)}
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={resumeFromQuestions}
-              className="min-h-[40px] w-full text-sm text-amber-900/70 underline dark:text-amber-200/70"
-            >
-              {copy.keepAnyway}
-            </button>
-          </div>
-        )}
-
-        {stage === 'questions' && gateNext !== null && !gateMismatch && (
-          <div className="space-y-3 rounded-2xl border-2 border-brand-500 bg-brand-50 p-4 dark:bg-brand-950/30">
-            <p className="text-sm font-medium text-brand-900 dark:text-brand-200">
-              {roomQuestions.length === 1 ? copy.oneQuestion : copy.someQuestions}
-            </p>
-            {/* What the bot just said about the room, kept on screen. */}
-            {remarksRef.current[steps[index]?.spaceKey] && (
-              <p className="rounded-xl bg-white/70 p-3 text-sm italic text-brand-950 dark:bg-white/5 dark:text-brand-100">
-                “{remarksRef.current[steps[index]?.spaceKey]}”
-              </p>
-            )}
-            {voiceOn && (
-              <p className="flex items-center gap-1.5 text-xs text-brand-900/70 dark:text-brand-200/70">
-                <Mic className="h-3.5 w-3.5" />
-                {heard ? copy.heard(heard) : copy.answerAloud}
-              </p>
-            )}
-
-            {roomQuestions.map((q) => {
-              const answered = answers[q.id];
-              return (
-                <div
-                  key={q.id}
-                  className={`rounded-xl bg-white p-3 dark:bg-white/5 ${
-                    q.id === openQuestion?.id ? 'ring-2 ring-brand-500' : ''
-                  }`}
-                >
-                  <p className="text-base font-medium">{q.prompt}</p>
-                  {q.extraMinutes > 0 && (
-                    /* Shown so a yes is informed rather than a trap: nobody
-                       should discover what they agreed to on the invoice. */
-                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                      {copy.addsMinutes(q.extraMinutes)}
-                    </p>
-                  )}
-                  <div className="mt-2 grid grid-cols-2 gap-2">
-                    {[
-                      { label: copy.yes, value: true },
-                      { label: copy.no, value: false },
-                    ].map((opt) => (
+              {/* Where to go next. The options are on the screen and never
+                  said aloud — see SAY_CHOOSE. */}
+              {stage === 'choose' && (
+                <div className="space-y-3" data-testid="choose-space">
+                  <p className="text-lg font-semibold">{chooseAt === 0 ? copy.chooseFirst : copy.chooseNext}</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {choices.map((space) => (
                       <button
-                        key={opt.label}
+                        key={space.spaceKey}
                         type="button"
-                        onClick={() => answerQuestion(q.id, opt.value, 'touch')}
-                        className={`min-h-[48px] rounded-xl border-2 text-base font-medium transition-colors ${
-                          answered === opt.value
-                            ? 'border-brand-600 bg-brand-100 text-brand-900 dark:bg-brand-900/40 dark:text-brand-100'
-                            : 'dark:border-white/15'
-                        }`}
+                        onClick={() => chooseSpace(space.spaceKey)}
+                        className="flex min-h-[56px] items-center gap-2 rounded-xl border-2 px-3 text-left text-base font-medium dark:border-white/15"
                       >
-                        {opt.label}
+                        <span aria-hidden>{SPACE_TEMPLATES.find((t) => t.key === templateKeyOf(space.spaceKey))?.emoji}</span>
+                        {wordsFor(space, lang).spaceLabel}
                       </button>
                     ))}
                   </div>
+                  <p className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    {voiceOn && <Mic className="h-3.5 w-3.5 shrink-0" />}
+                    {voiceOn && heard ? copy.heard(heard) : copy.chooseHint}
+                  </p>
                 </div>
-              );
-            })}
+              )}
 
-            <button
-              type="button"
-              onClick={resumeFromQuestions}
-              className="min-h-[52px] w-full rounded-xl bg-brand-600 text-base font-semibold text-white"
-            >
-              {copy.carryOn}
-            </button>
-            {/* Unanswered is a real answer: it leaves the service default
-                alone rather than forcing a choice nobody wanted to make. */}
-            <p className="text-center text-xs text-brand-900/60 dark:text-brand-200/60">
-              {copy.unansweredStandard}
-            </p>
-          </div>
-        )}
+              {stage === 'questions' && gateNext !== null && gateSpace && gateMismatch && (
+                <div className="space-y-3 rounded-2xl border-2 border-amber-500 bg-amber-50 p-4 dark:bg-amber-950/30" data-testid="room-mismatch">
+                  <p className="flex items-start gap-2 text-base font-semibold text-amber-950 dark:text-amber-100">
+                    <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
+                    {copy.mismatchTitle(gateMismatch === 'none' ? null : aRoom(gateMismatch, lang))}
+                  </p>
+                  <p className="text-sm text-amber-900 dark:text-amber-200">
+                    {copy.mismatchBody(theSpace(gateSpace.roomType, wordsFor(gateSpace, lang).spaceLabel, lang))}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => redoSpace(gateSpace.spaceKey)}
+                      className="min-h-[52px] rounded-xl bg-amber-600 px-2 text-sm font-semibold text-white"
+                    >
+                      {copy.redoSpace(wordsFor(gateSpace, lang).spaceLabel)}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => dropSpace(gateSpace.spaceKey)}
+                      className="min-h-[52px] rounded-xl border-2 border-amber-600 px-2 text-sm font-semibold text-amber-900 dark:text-amber-100"
+                    >
+                      {copy.dropSpace(wordsFor(gateSpace, lang).spaceLabel)}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={resumeFromQuestions}
+                    className="min-h-[40px] w-full text-sm text-amber-900/70 underline dark:text-amber-200/70"
+                  >
+                    {copy.keepAnyway}
+                  </button>
+                </div>
+              )}
 
-        {/* The walkthrough shoots by itself. These stay because automatic
+              {stage === 'questions' && gateNext !== null && !gateMismatch && (
+                <div className="space-y-3 rounded-2xl border-2 border-brand-500 bg-brand-50 p-4 dark:bg-brand-950/30">
+                  <p className="text-sm font-medium text-brand-900 dark:text-brand-200">
+                    {roomQuestions.length === 1 ? copy.oneQuestion : copy.someQuestions}
+                  </p>
+                  {/* What the bot just said about the room, kept on screen. */}
+                  {remarksRef.current[steps[index]?.spaceKey] && (
+                    <p className="rounded-xl bg-white/70 p-3 text-sm italic text-brand-950 dark:bg-white/5 dark:text-brand-100">
+                      “{remarksRef.current[steps[index]?.spaceKey]}”
+                    </p>
+                  )}
+                  {voiceOn && (
+                    <p className="flex items-center gap-1.5 text-xs text-brand-900/70 dark:text-brand-200/70">
+                      <Mic className="h-3.5 w-3.5" />
+                      {heard ? copy.heard(heard) : copy.answerAloud}
+                    </p>
+                  )}
+
+                  {roomQuestions.map((q) => {
+                    const answered = answers[q.id];
+                    return (
+                      <div
+                        key={q.id}
+                        className={`rounded-xl bg-white p-3 dark:bg-white/5 ${
+                          q.id === openQuestion?.id ? 'ring-2 ring-brand-500' : ''
+                        }`}
+                      >
+                        <p className="text-base font-medium">{q.prompt}</p>
+                        {q.extraMinutes > 0 && (
+                          /* Shown so a yes is informed rather than a trap: nobody
+                             should discover what they agreed to on the invoice. */
+                          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                            {copy.addsMinutes(q.extraMinutes)}
+                          </p>
+                        )}
+                        <div className="mt-2 grid grid-cols-2 gap-2">
+                          {[
+                            { label: copy.yes, value: true },
+                            { label: copy.no, value: false },
+                          ].map((opt) => (
+                            <button
+                              key={opt.label}
+                              type="button"
+                              onClick={() => answerQuestion(q.id, opt.value, 'touch')}
+                              className={`min-h-[48px] rounded-xl border-2 text-base font-medium transition-colors ${
+                                answered === opt.value
+                                  ? 'border-brand-600 bg-brand-100 text-brand-900 dark:bg-brand-900/40 dark:text-brand-100'
+                                  : 'dark:border-white/15'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    onClick={resumeFromQuestions}
+                    className="min-h-[52px] w-full rounded-xl bg-brand-600 text-base font-semibold text-white"
+                  >
+                    {copy.carryOn}
+                  </button>
+                  {/* Unanswered is a real answer: it leaves the service default
+                      alone rather than forcing a choice nobody wanted to make. */}
+                  <p className="text-center text-xs text-brand-900/60 dark:text-brand-200/60">
+                    {copy.unansweredStandard}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* The walkthrough moves on by itself. These stay because automatic
             detection has one honest failure mode — a phone held perfectly
             still from the start never changes enough to trigger it — and
             because a browser with no speech engine leaves nothing else. */}
         {stage === 'guiding' && (
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => advance('capture')}
-            className="inline-flex min-h-[56px] flex-1 items-center justify-center gap-2 rounded-xl bg-brand-600 text-base font-semibold text-white"
-          >
-            <Camera className="h-5 w-5" /> {retakeOf !== null ? copy.retakeThis : copy.takeNow}
-          </button>
-          <button
-            type="button"
-            onClick={() => advance('skip')}
-            className="inline-flex min-h-[56px] flex-1 items-center justify-center gap-2 rounded-xl border text-sm font-medium"
-          >
-            <SkipForward className="h-4 w-4" /> {current?.optional ? copy.dontHave : copy.skip}
-          </button>
-        </div>
+          <div className="space-y-1 bg-black px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
+            {error && <p className="text-sm text-red-400">{error}</p>}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => advance('capture')}
+                className="inline-flex min-h-[56px] flex-1 items-center justify-center gap-2 rounded-xl bg-brand-600 text-base font-semibold text-white"
+              >
+                {retakeOf !== null ? (
+                  <>
+                    <Check className="h-5 w-5" /> {copy.retakeThis}
+                  </>
+                ) : (
+                  <>
+                    {copy.takeNow} <ChevronRight className="h-5 w-5" />
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => advance('skip')}
+                className="inline-flex min-h-[56px] flex-1 items-center justify-center gap-2 rounded-xl border border-white/25 text-sm font-medium text-white"
+              >
+                <SkipForward className="h-4 w-4" /> {current?.optional ? copy.dontHave : copy.skip}
+              </button>
+            </div>
+            {/* Going back one step, discarding what it caught. Without this the
+                only remedy for a blurry moment is redoing the whole walkthrough,
+                which nobody does — they keep it, and the estimate is built on it. */}
+            {retakeOf === null && index > 0 && (
+              <button
+                type="button"
+                onClick={goBack}
+                className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl text-sm font-medium text-white/60"
+              >
+                <ChevronLeft className="h-4 w-4" /> {copy.back(steps[index - 1] ? wordsFor(steps[index - 1], lang).title : '')}
+              </button>
+            )}
+            {!synthesisSupported() && <p className="text-center text-xs text-white/50">{copy.noSpeech}</p>}
+          </div>
         )}
-
-        {/* Going back one step, discarding what it caught. Without this the
-            only remedy for a blurry frame is redoing the whole walkthrough,
-            which nobody does — they keep the bad frame, and the estimate is
-            built on it. */}
-        {stage === 'guiding' && retakeOf === null && index > 0 && (
-          <button
-            type="button"
-            onClick={goBack}
-            className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl text-sm font-medium text-slate-500"
-          >
-            <ChevronLeft className="h-4 w-4" /> {copy.back(steps[index - 1] ? wordsFor(steps[index - 1], lang).title : '')}
-          </button>
-        )}
-
-        {!synthesisSupported() && (
-          <p className="text-center text-xs text-slate-500">
-            {copy.noSpeech}
-          </p>
-        )}
-      </div>
+      </div>,
+      document.body,
     );
   }
 
@@ -1808,7 +2193,7 @@ export function GuidedCapture({
 
   // review + depth share the thumbnail strip.
   return (
-    <div className="space-y-4">
+    <div ref={rootRef} className="scroll-mt-20 space-y-4">
       <div>
         <h3 className="font-semibold">{copy.reviewTitle}</h3>
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{copy.reviewIntro}</p>
