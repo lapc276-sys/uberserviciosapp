@@ -42,6 +42,14 @@ export interface CaptureCopy {
   darkNotice: string;
   takeNow: string;
   retakeThis: string;
+  /** A sweep waits at the doorway until the person starts it. */
+  sweepStart: string;
+  sweepWaiting: string;
+  sweepHint: string;
+  /** A close-up that has waited a while: it keeps waiting, and says how to go on. */
+  remindNotice: string;
+  /** Heard something that is not a command. */
+  notUnderstood: string;
   /** While the room's first look is being read. */
   looking: string;
   /** The greeting, before the first space. */
@@ -129,7 +137,7 @@ export const COPY: Record<Lang, CaptureCopy> = {
     planTitle: 'Recorrido en video',
     planIntro:
       'Grabas un video mientras caminas por la casa. Tú me dices por dónde empezar y a dónde ir después; en cada espacio miro primero qué hay y luego te guío. Cuando hayas enseñado todo, me lo dices.',
-    planLength: 'Cada espacio lleva un minuto o dos. No tienes que pulsar nada: yo te voy diciendo qué enseñar.',
+    planLength: 'Cada espacio lleva un minuto o dos. Yo te digo qué enseñar y espero a que estés listo: me lo dices o lo tocas.',
     start: 'Empezar el recorrido',
     startShort: 'Empezar',
     opening: 'Abriendo la cámara…',
@@ -151,6 +159,11 @@ export const COPY: Record<Lang, CaptureCopy> = {
     darkNotice: 'Está muy oscuro: enciende la luz',
     takeNow: 'Siguiente',
     retakeThis: 'Usar esta toma',
+    sweepStart: 'Empezar el paneo',
+    sweepWaiting: 'Te espero en la puerta',
+    sweepHint: 'Cuando estés en la puerta, di «listo» o toca «Empezar el paneo».',
+    remindNotice: 'Te espero: apunta y quédate quieto, o di «listo»',
+    notUnderstood: 'di «listo», «saltar» o «repite»',
     looking: 'Déjame ver qué hay…',
     nameTitle: '¡Hola! ¿Cómo te llamas?',
     nameHint: 'Dímelo o escríbelo.',
@@ -235,7 +248,7 @@ export const COPY: Record<Lang, CaptureCopy> = {
     planTitle: 'Video walkthrough',
     planIntro:
       'You film a video as you walk through the home. You tell me where to start and where to go next; in each space I look first, then guide you. When you have shown me everything, tell me.',
-    planLength: "Each space takes a minute or two. You don't have to press anything: I tell you what to show me.",
+    planLength: 'Each space takes a minute or two. I tell you what to show me and wait until you are ready: just say it or tap it.',
     start: 'Start the walkthrough',
     startShort: 'Start',
     opening: 'Opening the camera…',
@@ -257,6 +270,11 @@ export const COPY: Record<Lang, CaptureCopy> = {
     darkNotice: 'It is very dark: turn on the light',
     takeNow: 'Next',
     retakeThis: 'Use this take',
+    sweepStart: 'Start the sweep',
+    sweepWaiting: 'Waiting for you at the doorway',
+    sweepHint: 'When you are at the doorway, say “ready” or tap “Start the sweep”.',
+    remindNotice: 'I’ll wait: point and hold still, or say “ready”',
+    notUnderstood: 'say “ready”, “skip” or “repeat”',
     looking: 'Let me see what is here…',
     nameTitle: 'Hi! What is your name?',
     nameHint: 'Tell me or type it.',

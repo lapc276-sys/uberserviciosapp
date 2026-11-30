@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { choose, finishWalk, startWalk, walkSpaces } from './helpers/walk';
+import { choose, finishWalk, press, startWalk, walkSpaces } from './helpers/walk';
 
 /**
  * The guided walkthrough, driven through a real browser with a fake camera.
@@ -64,17 +64,18 @@ test('the walkthrough is offered before any file picker', async ({ page }) => {
   // The whole point of the guided flow: nobody is sent to their gallery. A
   // regression here is a silent return to "record, save, come back, find it".
   await expect(page.getByRole('button', { name: /Empezar el recorrido/ })).toBeVisible();
-  await expect(page.getByText(/No tienes que pulsar nada/)).toBeVisible();
+  await expect(page.getByText(/espero a que estés listo/)).toBeVisible();
 });
 
 test('captures every step and sends one caption per frame', async ({ page }) => {
   const payload = await interceptAnalyze(page);
   await kitchenOnly(page);
 
-  // Step 1 of every space is a pan, which samples across a seven-second sweep
-  // and keeps the most different frames. Pressing the shutter during one is a
-  // deliberate override that takes a single shot instead — correct behaviour,
-  // and fatal to a test that wants to see what a pan actually produces.
+  // Step 1 of every space is a pan, which waits at the doorway, then samples
+  // across a seven-second sweep and keeps the most different frames. Pressing
+  // the button again during one ends it early with fewer — correct behaviour,
+  // and fatal to a test that wants to see what a whole sweep produces.
+  await page.getByRole('button', { name: 'Empezar el paneo' }).click();
   await expect.poll(() => currentStep(page), { timeout: 30_000 }).toBeGreaterThan(1);
   await walkSpaces(page, []);
 
@@ -132,9 +133,10 @@ test('stays inside the upload budget, however many spaces are added', async ({ p
 test('goes back a step and discards what it caught', async ({ page }) => {
   await kitchenOnly(page);
 
+  // Start the sweep, end it, take a close-up.
   for (let i = 0; i < 3; i++) {
-    await page.getByRole('button', { name: /^Siguiente/ }).click();
-    await page.waitForTimeout(400);
+    await press(page);
+    await page.waitForTimeout(1500);
   }
 
   // Read where we actually are rather than assuming three clicks means step
@@ -160,8 +162,15 @@ test('retaking one frame replaces it instead of adding another', async ({ page }
   const before = await page.locator('button img').count();
   expect(before).toBeGreaterThan(3);
 
-  await page.locator('button img').nth(2).click();
+  // The last frame is a close-up, never a sweep (a sweep waits at the doorway).
+  await page.locator('button img').last().click();
   await expect(page.getByRole('button', { name: /Usar esta toma/ })).toBeVisible();
+  // The camera opens again for the retake. Nothing shoots by itself any more,
+  // so the press has to come once there is a picture — as it would for a
+  // person, who sees "la cámara todavía no está lista" and taps again.
+  await page.waitForFunction(
+    () => ((document.querySelector('[data-testid=walkthrough] video') as HTMLVideoElement | null)?.videoWidth ?? 0) > 0,
+  );
   await page.getByRole('button', { name: /Usar esta toma/ }).click();
 
   await expect(page.getByText('¿Está todo?')).toBeVisible();
@@ -170,19 +179,33 @@ test('retaking one frame replaces it instead of adding another', async ({ page }
   expect(await page.locator('button img').count()).toBe(before);
 });
 
-test('films a whole space with the shutter never pressed', async ({ page }) => {
-  test.setTimeout(240_000);
-  const payload = await interceptAnalyze(page);
+test('waits for the person: nothing moves on because time passed', async ({ page }) => {
+  // Owner's test in a real kitchen, 30 nov 2026: the phone said "la estufa",
+  // "la nevera" while he was still at the door. With a synthetic camera the
+  // scene never changes enough to look like someone pointing, so this is the
+  // phone held still at the doorway — and it must stay where it is.
+  test.setTimeout(120_000);
   await kitchenOnly(page);
 
-  // The shutter is never pressed from here: the only taps are where to go and
-  // "ya es todo". With a synthetic camera the scene never changes enough to
-  // trigger a settle, so this is the nine-second safety timeout doing its job
-  // — the case worth protecting: someone who holds the phone steady must never
-  // be stranded mid-kitchen.
-  await walkSpaces(page, [], { shutter: false, deadlineMs: 200_000 });
-  expect(await page.locator('button img').count()).toBeGreaterThan(3);
+  // At the doorway: the sweep waits to be started, however long it takes.
+  const start = page.getByRole('button', { name: 'Empezar el paneo' });
+  await expect(start).toBeVisible();
+  await expect(page.getByTestId('sweep-hint')).toBeVisible();
+  await page.waitForTimeout(12_000);
+  expect(await currentStep(page)).toBe(1);
+  await expect(start).toBeVisible();
 
-  await page.getByRole('button', { name: /^Continuar/ }).click();
-  await expect.poll(() => payload()?.frames.length ?? 0, { timeout: 20_000 }).toBeGreaterThan(0);
+  // Started, the sweep has a length of its own and ends by itself.
+  await start.click();
+  await expect.poll(() => currentStep(page), { timeout: 30_000 }).toBe(2);
+
+  // A close-up with the phone held still is never taken blind: one reminder,
+  // on the screen as well as said, and still the same step.
+  await expect(page.getByText(/Te espero: apunta y quédate quieto/)).toBeVisible({ timeout: 30_000 });
+  await page.waitForTimeout(4_000);
+  expect(await currentStep(page)).toBe(2);
+
+  // "Siguiente" is how somebody holding still moves on.
+  await press(page);
+  await expect.poll(() => currentStep(page), { timeout: 10_000 }).toBe(3);
 });

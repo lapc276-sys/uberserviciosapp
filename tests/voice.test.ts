@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { SAY } from '../lib/capture/quality';
-import { COMMANDS, SAY_CHAT } from '../lib/capture/conversation';
+import { COMMANDS, SAY_CHAT, SAY_WAIT } from '../lib/capture/conversation';
 
 /**
  * The walkthrough listens and speaks at the same time, on a device whose
@@ -76,6 +76,47 @@ test('nothing the bot says about a bad shot can trigger the shutter', () => {
     for (const w of words) if (spoken.includes(w)) offenders.push(`"${line}" contains "${w}"`);
   }
   assert.deepEqual(offenders, [], offenders.join('\n'));
+});
+
+test('nothing said while the walk waits can move it on, skip, or make it repeat itself', () => {
+  // These are said exactly when the person is about to answer: at the
+  // doorway, and while a close-up waits. Heard back, "avísame cuando estés
+  // listo" would start the sweep the phone just asked them to wait for.
+  const offenders: string[] = [];
+  const lines = [
+    ...Object.values(SAY_WAIT.es),
+    ...Object.values(SAY_WAIT.en),
+    ...spokenLines(),
+    ...Object.values(SAY.es),
+    ...Object.values(SAY.en),
+  ];
+  for (const lang of ['es', 'en'] as const) {
+    const { capture, skip, repeat } = COMMANDS[lang];
+    for (const line of lines) {
+      const text = normalize(line);
+      const words = text.split(' ');
+      for (const w of capture) if (words.includes(w)) offenders.push(`"${line}" would take the shot ("${w}")`);
+      for (const w of skip) if (text.includes(w)) offenders.push(`"${line}" would skip ("${w}")`);
+      for (const w of repeat) {
+        if (w.includes(' ') ? text.includes(w) : words.includes(w)) offenders.push(`"${line}" would repeat itself ("${w}")`);
+      }
+    }
+  }
+  assert.deepEqual([...new Set(offenders)], [], offenders.join('\n'));
+});
+
+test('time passing alone never takes a close-up', () => {
+  // A real kitchen, 30 nov 2026: "la estufa", "la nevera", with the person
+  // still at the door. The nine-second blind shot is gone; what is left is a
+  // reminder, and the person.
+  assert.ok(!/SETTLE_TIMEOUT_MS/.test(CAPTURE), 'the blind timeout must not come back');
+  assert.ok(/REMIND_MS/.test(CAPTURE), 'a close-up that waits says so, once');
+  assert.ok(/if \(!armed\) return;/.test(CAPTURE), 'a sweep films only after the person starts it');
+});
+
+test('a phone put away goes quiet', () => {
+  assert.ok(/document\.hidden\) return;/.test(CAPTURE), 'nothing is said while the page is out of sight');
+  assert.ok(/visibilitychange/.test(CAPTURE), 'leaving the app pauses the walk');
 });
 
 test('commands are not words said by accident', () => {
