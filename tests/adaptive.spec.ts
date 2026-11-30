@@ -55,8 +55,19 @@ const BATHROOM = {
   ],
 };
 
+/**
+ * Does one step. A sweep waits at the doorway: started, then ended a moment
+ * in; a close-up is taken with "Siguiente".
+ */
 async function next(page: Page, instruction: string) {
   await expect(page.getByText(instruction, { exact: true })).toBeVisible({ timeout: 20_000 });
+  const start = page.getByRole('button', { name: 'Empezar el paneo' });
+  if (await start.isVisible().catch(() => false)) {
+    await start.click();
+    // Past the lead-in, or the press that ends the sweep is taken for the
+    // tail of the one that started it.
+    await page.waitForTimeout(1500);
+  }
   await page.getByRole('button', { name: /^Siguiente/ }).click();
 }
 
@@ -107,7 +118,8 @@ test('the person chooses where to start, and a room is guided only through what 
 
   const captions = payload()!.captions!;
   const bathroom = captions.filter((c) => c.startsWith('[bathroom-1]')).map((c) => c.replace(/^.* — | \(.*$/g, ''));
-  expect(bathroom).toEqual(['Vista general', 'Lavamanos y espejo', 'Inodoro', 'Suelo']);
+  // A sweep ended early keeps one frame or two, depending on the moment.
+  expect([...new Set(bathroom)]).toEqual(['Vista general', 'Lavamanos y espejo', 'Inodoro', 'Suelo']);
   expect(captions.some((c) => c.includes('Ducha'))).toBe(false);
   // The bathroom was filmed first, so its frames come first.
   expect(captions[0].startsWith('[bathroom-1]')).toBe(true);
@@ -225,6 +237,40 @@ test('the walk can be driven by voice: a name, a room, and "ya es todo"', async 
   const asked = (await spoken()).filter((line) => /empezamos cuando|vamos ahora/i.test(line));
   expect(asked.length).toBeGreaterThanOrEqual(2);
   for (const line of asked) expect(line).not.toMatch(/cocina|baño|sala|habitaci|comedor/i);
+});
+
+test('leaving the app pauses the walk: quiet while away, the instruction again on the way back', async ({ page }) => {
+  // A real kitchen, 30 nov 2026: out of the Replit app, the phone kept talking.
+  test.setTimeout(120_000);
+  await fakeSpeech(page);
+  await stubScout(page, SILENT);
+  const spoken = () => page.evaluate(() => [...(window as unknown as { __spoken: string[] }).__spoken]);
+  const setHidden = (hidden: boolean) =>
+    page.evaluate((h) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (h ? 'hidden' : 'visible') });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+
+  await page.goto('/quote/video', { waitUntil: 'domcontentloaded' });
+  await startWalk(page);
+  await choose(page, 'Cocina');
+  await page.getByRole('button', { name: 'Empezar el paneo' }).click();
+  // The sweep ends on its own, and the first close-up begins.
+  const second = page.getByText(/^Cocina · 2 de/);
+  await expect(second).toBeVisible({ timeout: 30_000 });
+
+  // Away: not a word, and the walk stays where it was — past the reminder too.
+  await setHidden(true);
+  const before = (await spoken()).length;
+  await page.waitForTimeout(20_000);
+  expect(await spoken()).toHaveLength(before);
+  await expect(second).toBeVisible();
+
+  // Back: the same step, said again.
+  await setHidden(false);
+  await expect.poll(async () => (await spoken()).slice(before).join(' ')).toContain('encimeras');
+  await expect(second).toBeVisible();
 });
 
 test('the remark about a room waits for the next one, and never rides on "where now?"', async ({ page }) => {

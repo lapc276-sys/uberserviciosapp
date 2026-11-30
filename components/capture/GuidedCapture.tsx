@@ -29,6 +29,7 @@ import {
   PRODUCT_LABELS,
   SAY_CHAT,
   SAY_CHOOSE,
+  SAY_WAIT,
   TIME_LABELS,
   TOOLS_LABELS,
   WHEN_LABELS,
@@ -102,8 +103,13 @@ import { REPAIR, depthChoicesFrom, noteFrom, repairNote, repairsFrom } from '@/l
  * The camera opens once and runs continuously. The phone says what to point
  * at, watches the stream, and takes the shot itself the moment the view has
  * changed and then held still — someone swinging a fridge door open and
- * steadying their hand. Then it says "ya puedes cerrarla" and moves on. No
- * button is pressed at any point in a normal walkthrough.
+ * steadying their hand. Then it says "ya puedes cerrarla" and moves on.
+ *
+ * It waits for the person (owner's decision, 30 nov 2026, after a real
+ * kitchen where it ran ahead of him): a sweep starts when they say they are at
+ * the doorway, and a close-up is never taken blind because time passed. It
+ * reminds once and keeps waiting. Leaving the app pauses everything: no voice
+ * from a phone in a pocket, and the instruction said again on the way back.
  *
  * Deciding when to shoot is done on the phone, by comparing 32x32 thumbnails
  * (see lib/capture/scene.ts). The alternative — asking a vision model "is the
@@ -114,8 +120,8 @@ import { REPAIR, depthChoicesFrom, noteFrom, repairNote, repairsFrom } from '@/l
  *
  * Every automatic path has a manual one beside it, because a phone held
  * perfectly still from the start never produces the change the watcher waits
- * for. The shutter button stays, voice stays, and a step that sees nothing
- * decisive shoots anyway rather than stranding someone mid-kitchen.
+ * for. The button and "listo" are that path; a step that sees nothing
+ * decisive asks once, and waits.
  */
 
 export interface GuidedResult {
@@ -241,13 +247,17 @@ const DEPTH_SLUGS = ['house-cleaning', 'deep-cleaning', 'move-out-cleaning'] as 
 const WATCH_INTERVAL_MS = 400;
 
 /**
- * A step that has seen nothing decisive for this long shoots anyway.
+ * A close-up that has seen nothing decisive for this long says so — once —
+ * and keeps waiting.
  *
- * Someone who holds the phone perfectly steady from the first instruction
- * never produces the change-then-settle the watcher waits for, and waiting
- * forever for a signal that is not coming is worse than an imperfect frame.
+ * It used to shoot whatever was in front of the lens after nine seconds, so
+ * nobody would be stranded holding a phone that never saw the change it
+ * waited for. In a real kitchen that read as the phone running ahead: "la
+ * estufa", "la nevera", with the person still at the door. The button and
+ * "listo" are how someone holding still moves on. A hypothesis, like every
+ * timing here: measured on nobody yet.
  */
-const SETTLE_TIMEOUT_MS = 9000;
+const REMIND_MS = 15000;
 
 /** Grace period after speaking, so the shot isn't taken mid-instruction. */
 const LEAD_IN_MS = 1200;
@@ -395,8 +405,29 @@ export function GuidedCapture({
     else if (phone.lang) setLang(phone.lang);
   }, [locale]);
 
-  /** Says a line in the walkthrough's language. Reads the ref, so timers set long ago say it right. */
-  const talk = useCallback((text: string) => speak(text, { lang: SPEECH_TAG[langRef.current] }), []);
+  /**
+   * Says a line in the walkthrough's language. Reads the ref, so timers set
+   * long ago say it right. Never while the page is out of sight: a phone in a
+   * pocket, or switched to another app, kept reading out instructions to
+   * nobody.
+   */
+  const talk = useCallback((text: string) => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    speak(text, { lang: SPEECH_TAG[langRef.current] });
+  }, []);
+
+  /** The person left the app (or the screen went off): nothing runs until they are back. */
+  const [paused, setPaused] = useState(false);
+  /** The current sweep has been started by the person, and is filming. */
+  const [sweeping, setSweeping] = useState(false);
+  /** Set by a sweep waiting at the doorway: starts it. */
+  const sweepStartRef = useRef<(() => void) | null>(null);
+  /** Set by a sweep under way: ends it with what it has. */
+  const sweepStopRef = useRef<(() => void) | null>(null);
+  /** Says the current instruction again ("repite"). */
+  const repeatRef = useRef<() => void>(() => {});
+  /** The last thing heard was not a command: the screen says what is. */
+  const [missed, setMissed] = useState(false);
 
   /**
    * What the bot says about each room as it is left, from the scout — see
@@ -943,13 +974,14 @@ export function GuidedCapture({
    * standing in would film the wrong one.
    */
   useEffect(() => {
-    if (stage !== 'choose' || chooseAt === null) return;
+    // Asked again on the way back to the app, not while it is out of sight.
+    if (stage !== 'choose' || chooseAt === null || paused) return;
     const say = SAY_CHOOSE[langRef.current];
     const line = chooseFrom === 'start' ? say.greet(nameRef.current) : chooseFrom === 'review' ? say.more : say.next;
     talk(line);
     setRemarkShown(null);
     chooseListenFrom.current = Date.now() + estimateSpeechMs(line) + LEAD_IN_MS;
-  }, [stage, chooseAt, chooseFrom, talk]);
+  }, [stage, chooseAt, chooseFrom, paused, talk]);
 
   /** The name said or typed, or none, and on to "¿por qué parte empezamos?". */
   const acceptName = useCallback((given: string | null) => {
@@ -963,13 +995,14 @@ export function GuidedCapture({
   const acceptNameRef = useRef(acceptName);
   acceptNameRef.current = acceptName;
 
-  // "¿Cómo te llamas?", once, as the camera opens.
+  // "¿Cómo te llamas?", once, as the camera opens — and again on the way back
+  // to the app.
   useEffect(() => {
-    if (stage !== 'hello') return;
+    if (stage !== 'hello' || paused) return;
     const line = SAY_CHOOSE[langRef.current].askName;
     talk(line);
     helloListenFrom.current = Date.now() + estimateSpeechMs(line) + LEAD_IN_MS;
-  }, [stage, talk]);
+  }, [stage, paused, talk]);
 
   /** Closes the full-screen camera: back to the review when retaking, else to the start. */
   const closeWalk = useCallback(() => {
@@ -1194,10 +1227,14 @@ export function GuidedCapture({
    * phone that never stops moving, a pan swung instead of swept — the way the
    * person holding the camera would if they were a cleaner. Each of those is
    * said at most once per step: a phone that nags is a phone people stop
-   * listening to, and every one of them ends in a shot regardless.
+   * listening to.
+   *
+   * And it waits. A sweep films only once the person says they are at the
+   * doorway; a close-up is taken when they point and hold still, or say
+   * "listo". Time passing alone moves nothing on (see REMIND_MS).
    */
   useEffect(() => {
-    if (stage !== 'guiding' || !current) return;
+    if (stage !== 'guiding' || !current || paused) return;
 
     // A remark about the room just left opens this instruction, and the step
     // waits for it: a sweep must not start while the bot is still talking
@@ -1205,12 +1242,17 @@ export function GuidedCapture({
     const preface = prefaceRef.current;
     prefaceRef.current = null;
     const words = wordsFor(current, langRef.current);
-    talk(preface ? `${preface} ${words.spoken}` : words.spoken);
+    const isPan = current.mode === 'pan';
+    // A sweep waits at the doorway, and says so.
+    const instruction = isPan ? `${words.spoken} ${SAY_WAIT[langRef.current].atDoor}` : words.spoken;
+    talk(preface ? `${preface} ${instruction}` : instruction);
     const prefaceMs = preface ? estimateSpeechMs(preface) : 0;
     stepStartedAt.current = Date.now() + prefaceMs;
     setRemarkShown(preface);
     setWatching('waiting');
     setNotice(null);
+    setSweeping(false);
+    setMissed(false);
 
     const watcher = new SettleWatcher();
     const panBuffer: PanSample[] = [];
@@ -1218,9 +1260,12 @@ export function GuidedCapture({
     let startedAt = Date.now() + prefaceMs;
     let previous: Signature | null = null;
     let done = false;
+    /** A sweep films only after the person starts it. */
+    let armed = false;
     let warnedDark = false;
     let warnedShake = false;
     let warnedFast = false;
+    let reminded = false;
     /** Consecutive dark samples, so a dim second in a hallway is not "dark". */
     let darkRun = 0;
     /** Set while the step waits for the light it asked for. */
@@ -1231,8 +1276,41 @@ export function GuidedCapture({
     const finishStep = (frames?: string[], scoutFrames?: string[]) => {
       if (done) return;
       done = true;
+      sweepStartRef.current = null;
+      sweepStopRef.current = null;
       advanceRef.current('capture', frames, scoutFrames);
     };
+
+    /** The sweep as filmed: the most different lit frames for the price, the whole of it for the look. */
+    const finishSweep = () => {
+      const lit = panBuffer.filter((sample) => !sample.dark);
+      const sweep = evenly((lit.length ? lit : panBuffer).map((sample) => sample.frame), SCOUT_FRAMES);
+      finishStep(spreadPick(usablePanFrames(panBuffer, current.frames), current.frames), sweep);
+    };
+
+    repeatRef.current = () => talk(isPan && !armed ? instruction : words.spoken);
+
+    if (isPan) {
+      sweepStopRef.current = null;
+      sweepStartRef.current = () => {
+        if (done || armed) return;
+        armed = true;
+        sweepStartRef.current = null;
+        talk(SAY_WAIT[langRef.current].go);
+        startedAt = Date.now();
+        // A "listo" still in the air must not end the sweep it just started.
+        stepStartedAt.current = Date.now();
+        setSweeping(true);
+        setWatching('moving');
+        // "Ya está": ends the sweep with what it has — or, a moment in, one
+        // shot of what is in front of the lens, as the shutter always did.
+        sweepStopRef.current = () => {
+          if (done || Date.now() - startedAt < LEAD_IN_MS) return;
+          if (panBuffer.length >= 2) finishSweep();
+          else finishStep();
+        };
+      };
+    }
 
     const lightTorch = () => {
       if (torchOn || !torchAvailable()) return false;
@@ -1277,6 +1355,9 @@ export function GuidedCapture({
       const staysDark = darkRun >= DARK_SAMPLES;
 
       if (current.mode === 'pan') {
+        // Waiting at the doorway: nothing is filmed until the person says so.
+        if (!armed) return;
+
         // Light first: a sweep through a dark room is several photographs of
         // nothing, and the room's questions are built from them.
         if (staysDark && !warnedDark && askForLight()) {
@@ -1300,6 +1381,7 @@ export function GuidedCapture({
           panExtraMs = PAN_SLOWER_EXTRA_MS;
         }
 
+        // The sweep itself has a length: once started, it ends on its own.
         if (elapsed >= LEAD_IN_MS + PAN_WINDOW_MS + panExtraMs) {
           // Keep the most different frames, so a sweep covers the room rather
           // than returning three photographs of the same cupboard — choosing
@@ -1308,9 +1390,7 @@ export function GuidedCapture({
           // The scout reads the whole sweep, in the order it was filmed, so it
           // can say where along it each thing sits; the analysis keeps only
           // the most different few.
-          const lit = panBuffer.filter((sample) => !sample.dark);
-          const sweep = evenly((lit.length ? lit : panBuffer).map((sample) => sample.frame), SCOUT_FRAMES);
-          finishStep(spreadPick(usablePanFrames(panBuffer, current.frames), current.frames), sweep);
+          finishSweep();
         }
         return;
       }
@@ -1319,23 +1399,22 @@ export function GuidedCapture({
       setWatching(watcher.state);
 
       // Waiting for the light that was asked for: shoot as soon as there is
-      // some and the phone is steady, and never wait past the grace period.
+      // some and the phone is steady. Past the grace period, back to waiting
+      // for the person like any other close-up.
       if (lightBy) {
-        if ((!dark && delta <= STILL) || now >= lightBy) finishStep();
+        if (!dark && delta <= STILL) finishStep();
+        else if (now >= lightBy) lightBy = 0;
         return;
       }
 
-      // Dark for a couple of seconds: say so now, rather than after the
-      // nine-second timeout has already photographed the dark.
+      // Dark for a couple of seconds: say so now, before anything is taken.
       if (staysDark && !warnedDark && askForLight()) {
         lightBy = now + DARK_GRACE_MS;
         return;
       }
 
-      // Settled, or nothing decisive for long enough: someone holding the
-      // phone steady from the start never produces the change the watcher
-      // waits for.
-      if (settled || elapsed >= LEAD_IN_MS + SETTLE_TIMEOUT_MS) {
+      // Pointed at it and held still: that is the person saying "this one".
+      if (settled) {
         // A cupboard opened fast and held still settles before the dark has
         // lasted long enough to be called dark. Checked again at the shutter,
         // so the quick case gets the same question as the slow one.
@@ -1347,8 +1426,15 @@ export function GuidedCapture({
         return;
       }
 
-      // Still moving this late, the timeout is about to shoot whatever is in
-      // front of the lens. Ask for a steady hand first.
+      // Nothing yet, for a while: say once how to go on, and keep waiting.
+      if (!reminded && elapsed >= LEAD_IN_MS + REMIND_MS) {
+        reminded = true;
+        talk(SAY_WAIT[langRef.current].remind);
+        setNotice(COPY[langRef.current].remindNotice);
+        return;
+      }
+
+      // Still moving this late: ask for a steady hand, once.
       if (!warnedShake && watcher.state === 'moving' && elapsed >= LEAD_IN_MS + SHAKE_WARN_MS) {
         warnedShake = true;
         talk(SAY[langRef.current].steady);
@@ -1358,9 +1444,31 @@ export function GuidedCapture({
     return () => {
       clearInterval(timer);
       done = true;
+      sweepStartRef.current = null;
+      sweepStopRef.current = null;
       if (torchOn) void setTorch(false);
     };
-  }, [stage, current, grabFrame, grabSignature, grabGray, torchAvailable, setTorch, talk]);
+  }, [stage, current, paused, grabFrame, grabSignature, grabGray, torchAvailable, setTorch, talk]);
+
+  /**
+   * The big button, and "listo": starts a sweep waiting at the doorway, ends
+   * one under way, or takes the close-up.
+   */
+  const primaryAction = () => {
+    if (current?.mode === 'pan') {
+      if (sweepStartRef.current) {
+        sweepStartRef.current();
+        return;
+      }
+      if (sweepStopRef.current) {
+        sweepStopRef.current();
+        return;
+      }
+    }
+    advance('capture');
+  };
+  const primaryRef = useRef(primaryAction);
+  primaryRef.current = primaryAction;
 
   /**
    * Re-binds the stream whenever the stage swaps one `<video>` for another.
@@ -1445,9 +1553,16 @@ export function GuidedCapture({
       const text = normalize(transcript);
       setHeard(transcript);
 
+      // "Listo" is the button: it starts a sweep waiting at the doorway, ends
+      // one under way, or takes the close-up. "Repite" says it all again.
+      // Anything else is not guessed at — the screen says what it listens for.
       const commands = COMMANDS[langRef.current];
-      if (commands.skip.some((w) => text.includes(w))) advanceRef.current('skip');
-      else if (commands.capture.some((w) => text.split(' ').includes(w))) advanceRef.current('capture');
+      const words = text.split(' ');
+      setMissed(false);
+      if (commands.repeat.some((w) => (w.includes(' ') ? text.includes(w) : words.includes(w)))) repeatRef.current();
+      else if (commands.skip.some((w) => text.includes(w))) advanceRef.current('skip');
+      else if (commands.capture.some((w) => words.includes(w))) primaryRef.current();
+      else setMissed(true);
     };
 
     recognition.onerror = (event) => {
@@ -1476,6 +1591,55 @@ export function GuidedCapture({
       setVoiceOn(false);
     }
   }, []);
+
+  /**
+   * The camera again after the phone was put away: the system may have taken
+   * it back while the page was out of sight, and a black viewfinder on the way
+   * back would read as the app having died.
+   */
+  const reopenCamera = useCallback(async () => {
+    const track = streamRef.current?.getVideoTracks?.()[0];
+    if (track && track.readyState === 'live') {
+      await videoRef.current?.play().catch(() => {});
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+      }
+    } catch {
+      setError(COPY[langRef.current].reopenFailed);
+    }
+  }, []);
+
+  /**
+   * Leaving the app pauses the walk. Before this, a phone switched to another
+   * app kept talking — the clock moved steps on, and each said its
+   * instruction to an empty kitchen. Now it goes quiet and stops listening;
+   * back on screen, the step starts again from its instruction.
+   */
+  useEffect(() => {
+    if (!fullScreen) return;
+    const onVisibility = () => {
+      if (document.hidden) {
+        stopSpeaking();
+        stopVoice();
+        setPaused(true);
+        return;
+      }
+      setPaused(false);
+      void reopenCamera();
+      startVoice();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [fullScreen, stopVoice, startVoice, reopenCamera]);
 
   // ── Start ──────────────────────────────────────────────────────────────────
 
@@ -1940,6 +2104,12 @@ export function GuidedCapture({
                 <p className="mt-1 text-xl font-semibold leading-snug">
                   {stage === 'looking' ? copy.looking : words.spoken}
                 </p>
+                {/* A sweep waits at the doorway until the person starts it. */}
+                {stage === 'guiding' && current?.mode === 'pan' && !sweeping && (
+                  <p className="mt-1 text-sm leading-snug text-white/85" data-testid="sweep-hint">
+                    {copy.sweepHint}
+                  </p>
+                )}
                 {notice && stage === 'guiding' && (
                   <p className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-amber-500/90 px-2.5 py-1 text-sm font-medium text-black">
                     <AlertTriangle className="h-4 w-4" /> {notice}
@@ -1966,7 +2136,9 @@ export function GuidedCapture({
                 {stage === 'looking'
                   ? copy.looking
                   : current?.mode === 'pan'
-                    ? copy.sweeping
+                    ? sweeping
+                      ? copy.sweeping
+                      : copy.sweepWaiting
                     : watching === 'settling'
                       ? copy.settling
                       : watching === 'moving'
@@ -1974,9 +2146,11 @@ export function GuidedCapture({
                         : copy.waiting}
               </span>
               {voiceOn && stage === 'guiding' && (
-                <span className="inline-flex items-center gap-1 text-xs text-white/60">
-                  <Mic className="h-3.5 w-3.5" />
-                  {heard ? `“${heard}”` : copy.sayReady}
+                <span className="inline-flex min-w-0 items-center gap-1 text-right text-xs text-white/70">
+                  <Mic className="h-3.5 w-3.5 shrink-0" />
+                  {/* Heard and not understood: said on the screen, never out
+                      loud — the phone would hear its own "listo". */}
+                  {heard ? (missed ? `“${heard}” — ${copy.notUnderstood}` : `“${heard}”`) : copy.sayReady}
                 </span>
               )}
             </div>
@@ -2205,10 +2379,14 @@ export function GuidedCapture({
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => advance('capture')}
+                onClick={primaryAction}
                 className="inline-flex min-h-[56px] flex-1 items-center justify-center gap-2 rounded-xl bg-brand-600 text-base font-semibold text-white"
               >
-                {retakeOf !== null ? (
+                {current?.mode === 'pan' && !sweeping ? (
+                  <>
+                    <Camera className="h-5 w-5" /> {copy.sweepStart}
+                  </>
+                ) : retakeOf !== null ? (
                   <>
                     <Check className="h-5 w-5" /> {copy.retakeThis}
                   </>

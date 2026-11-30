@@ -17,7 +17,9 @@ const WORDS = {
     skipName: 'Prefiero no decirlo',
     continue: 'Continuar',
     done: 'Ya es todo',
-    shutter: /^Siguiente|Usar esta toma/,
+    // The big button: starts a sweep waiting at the doorway, ends one, or
+    // takes the close-up. The walk waits for it (owner's decision, 30 nov).
+    shutter: /^Siguiente|Usar esta toma|Empezar el paneo/,
     review: '¿Está todo?',
   },
   en: {
@@ -25,7 +27,7 @@ const WORDS = {
     skipName: 'I’d rather not say',
     continue: 'Continue',
     done: 'That’s all',
-    shutter: /^Next|Use this take/,
+    shutter: /^Next|Use this take|Start the sweep/,
     review: 'Is that everything?',
   },
 } as const;
@@ -54,6 +56,14 @@ export async function choose(page: Page, label: string) {
   const chooser = page.getByTestId('choose-space');
   await expect(chooser).toBeVisible({ timeout: 30_000 });
   await chooser.getByRole('button', { name: label, exact: true }).click();
+}
+
+/**
+ * Presses the big button once: starts a sweep waiting at the doorway, ends
+ * one under way, or takes the close-up.
+ */
+export async function press(page: Page, lang: WalkLang = 'es') {
+  await page.getByRole('button', { name: WORDS[lang].shutter }).click();
 }
 
 /** "Ya es todo", once the chooser is up. */

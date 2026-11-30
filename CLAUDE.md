@@ -303,12 +303,37 @@ sujetarlo; si el paneo es un manotazo, pide ir más despacio. Todo es
 aritmética sobre la miniatura que ya existe, como el disparador.
 
 La luz se pide **una vez por cuarto** (si la cocina no tiene bombilla, repetirlo
-antes de cada primer plano es dar la lata, y esperar 7 segundos cada vez
-convierte el recorrido en diez minutos); los demás avisos, una vez por paso. Y
-el paso **siempre** termina con una foto: un bot que insiste es un bot al que
-dejan de escuchar, y uno que se atasca en un sótano sin luz es un recorrido
-abandonado. Medido con una cámara falsa a oscuras: avisa a los 2,8 s y el resto
-de la cocina avanza a ritmo normal.
+antes de cada primer plano es dar la lata); los demás avisos, una vez por paso:
+un bot que insiste es un bot al que dejan de escuchar. Medido con una cámara
+falsa a oscuras: avisa a los 2,8 s.
+
+### El recorrido espera a la persona; el reloj no mueve nada
+
+Decisión del dueño (30 nov 2026), después de usarlo en una cocina de verdad.
+Antes, cada primer plano disparaba **a ciegas a los 9 segundos**
+(`SETTLE_TIMEOUT_MS`) para que nadie se quedara atascado con el teléfono
+quieto. En la cocina eso fue el teléfono adelantándose: "la estufa", "la
+nevera", con él todavía en la puerta. Y al salir de la app seguía hablando,
+porque el reloj seguía pasando pasos.
+
+- **El paneo espera en la puerta.** Dice la instrucción más "Avísame cuando
+  estés en la puerta" y no filma nada hasta que la persona dice «listo» o toca
+  **«Empezar el paneo»**. Una vez empezado, el barrido sí tiene su duración
+  (7 s) y termina solo. «Listo» a mitad lo termina con lo que lleva.
+- **Un primer plano se toma cuando la persona apunta y se queda quieta**
+  (`SettleWatcher`) o dice «listo». Si pasan `REMIND_MS` (15 s) sin nada, lo
+  dice **una vez**, en voz y en pantalla, y sigue esperando. No vuelvas a
+  meter un disparo por tiempo: hay un test que lo vigila. Para quien se queda
+  quieto, el camino es el botón o «listo».
+- **Salir de la app pausa el recorrido** (`visibilitychange`). Se calla,
+  deja de escuchar, y `talk` no dice nada con la página oculta. Al volver, el
+  paso empieza de nuevo desde su instrucción, y la cámara se reabre si el
+  sistema se la llevó.
+- **«Repite»** dice otra vez la instrucción. Lo que no es una orden no se
+  adivina: la pantalla dice qué palabras entiende ("di «listo», «saltar» o
+  «repite»"). Nunca en voz alta, porque se oiría a sí misma.
+- **`SAY_WAIT` no puede llevar ninguna palabra de orden.** Se dice justo
+  cuando la persona va a contestar. Lo vigila `tests/voice.test.ts`.
 
 Los umbrales (`DARK_P90`, `PAN_TOO_FAST`) **no están medidos en un teléfono**.
 Solo se midió la cámara falsa de Chromium, para garantizar que los tests no
@@ -703,8 +728,9 @@ Y al leer el resultado, **no canalices la salida de Playwright por una tubería*
 ser el de `tail`, siempre 0, y una ejecución con cinco fallos parece correcta.
 
 Los tests de `tests/` cubren lo que no se puede revisar leyendo: que la cámara
-dispare sola, que el botón atrás retroceda, que repetir una foto no la
-duplique, y que el detector no se active con el teléfono quieto.
+espere a la persona (nada avanza porque pase el tiempo, y salir de la app la
+calla), que el botón atrás retroceda, que repetir una foto no la duplique, y
+que el detector no se active con el teléfono quieto.
 `conversation.spec.ts` comprueba que las respuestas (el horno por dentro, la
 reparación, la charla del final) llegan al precio y al mensaje, en vez de
 perderse por el camino como les pasaba en la página de las otras empresas.

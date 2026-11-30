@@ -134,17 +134,41 @@ export const SAY_CHAT = {
  * and people say them constantly to whoever is with them. The same rule holds
  * in English — no "okay", no "now".
  */
-export const COMMANDS: Record<Lang, { capture: string[]; skip: string[] }> = {
+export const COMMANDS: Record<Lang, { capture: string[]; skip: string[]; repeat: string[] }> = {
   // "siguiente" / "next" keep what is in front of the camera and move on: the
   // walkthrough is a video now, and the button that says "Siguiente" does the
-  // same. Skipping is said as skipping.
+  // same. Skipping is said as skipping. "Repite" says the instruction again.
   es: {
     capture: ['listo', 'foto', 'toma', 'dale', 'ready', 'siguiente'],
     skip: ['saltar', 'salta', 'no tengo', 'no hay', 'pasa', 'skip'],
+    repeat: ['repite', 'repitelo', 'repitemelo', 'repeat'],
   },
   en: {
     capture: ['ready', 'shoot', 'snap', 'capture', 'photo', 'next'],
     skip: ['skip', "don't have", 'dont have', 'none', 'pass'],
+    repeat: ['repeat', 'say again', 'say that again', 'repite'],
+  },
+};
+
+/**
+ * What the walk says while it waits for the person (owner's decision, 30 nov
+ * 2026, after a real kitchen: "no está esperando"). Nothing moves on by the
+ * clock any more. A sweep starts when the person says they are at the
+ * doorway; a close-up is taken when they point and hold still, or say so.
+ *
+ * The words that move it on ("listo", "siguiente") are on the screen only,
+ * never said: the phone would hear itself say them and move on by itself.
+ */
+export const SAY_WAIT: Record<Lang, { atDoor: string; go: string; remind: string }> = {
+  es: {
+    atDoor: 'Avísame cuando estés en la puerta.',
+    go: 'Bien. Gira despacio.',
+    remind: 'Tómate tu tiempo. Cuando lo tengas delante, quédate quieto un segundo.',
+  },
+  en: {
+    atDoor: 'Tell me when you are at the doorway.',
+    go: 'Good. Turn slowly.',
+    remind: 'Take your time. When it is in front of you, hold still for a second.',
   },
 };
 
