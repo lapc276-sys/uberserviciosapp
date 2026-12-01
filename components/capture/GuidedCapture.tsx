@@ -2,8 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Camera, Check, ChevronLeft, ChevronRight, RotateCcw, SkipForward, Mic, AlertTriangle, Loader2, X } from 'lucide-react';
+import { AudioLines, Camera, Check, ChevronLeft, ChevronRight, RotateCcw, SkipForward, Mic, AlertTriangle, Loader2, X } from 'lucide-react';
 import { encodeToBudget, FRAME_BUDGET_CHARS, TOTAL_BUDGET_CHARS } from '@/lib/vision/frames';
+import { LiveConversation, type LiveStatus } from '@/lib/live/controller';
+import { liveAvailable, liveConnector } from '@/lib/live/client';
+import type { LiveAction, LiveSnapshot, LiveStage } from '@/lib/live/protocol';
 import {
   SPACE_TEMPLATES,
   captionFor,
@@ -199,7 +202,33 @@ export interface GuidedCaptureProps {
    * whoever films is on the crew and is not a customer to greet.
    */
   greet?: boolean;
+  /**
+   * Offers the live conversation (lib/live) where the server has one: a voice
+   * model that hears and answers at once, instead of the phone's recogniser
+   * and synthesiser. Off by default. It costs money per minute, so it is the
+   * caller's decision — Klaudy's own quote page, not a tenant's, and never a
+   * replayed "after" pass, which must be walked exactly like its "before".
+   */
+  live?: boolean;
 }
+
+/** The stages the live conversation can see; the rest it is told nothing about. */
+const LIVE_STAGES: readonly Stage[] = ['hello', 'choose', 'guiding', 'looking', 'questions', 'review', 'chat', 'depth'];
+
+/** The stages where the phone's own recogniser listens, for a live conversation that drops. */
+const LISTENING_STAGES: readonly Stage[] = ['hello', 'choose', 'guiding', 'looking', 'questions', 'chat', 'depth'];
+
+/**
+ * Camera checks per close-up before the shutter decides alone. The live voice
+ * looks when somebody points and holds still ("acércate un poco"); a second
+ * look after they adjust, and the third time they hold still is "this one",
+ * as it is without the live voice. A hypothesis.
+ */
+const LIVE_CHECKS_PER_STEP = 2;
+
+/** What the live voice is shown: enough to tell a stove from a doorway, small enough for its data channel. */
+const LIVE_CHECK_EDGE = 384;
+const LIVE_CHECK_BUDGET_CHARS = 45_000;
 
 type Stage =
   | 'plan'
@@ -350,6 +379,7 @@ export function GuidedCapture({
   title,
   locale,
   greet = true,
+  live = false,
 }: GuidedCaptureProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -405,6 +435,22 @@ export function GuidedCapture({
     else if (phone.lang) setLang(phone.lang);
   }, [locale]);
 
+  /** The live conversation, while there is one. Null means the phone's own voice. */
+  const liveRef = useRef<LiveConversation | null>(null);
+  const [liveStatus, setLiveStatus] = useState<LiveStatus | null>(null);
+  /** The server has a live conversation to offer here. */
+  const [liveOffered, setLiveOffered] = useState(false);
+  /** The person's choice on the planning screen; on where offered. */
+  const [liveWanted, setLiveWanted] = useState(true);
+  /**
+   * It could not be opened, or dropped mid-walk: said on the screen, and the
+   * phone's voice carries on. Which of the two tells the owner where to look.
+   */
+  const [liveDropped, setLiveDropped] = useState<'unavailable' | 'dropped' | null>(null);
+  /** What the live conversation reads and does; reassigned every render, like answerRef. */
+  const liveSnapshotRef = useRef<LiveSnapshot>({ stage: 'other', lang });
+  const liveActRef = useRef<(action: LiveAction) => string | null>(() => null);
+
   /**
    * Says a line in the walkthrough's language. Reads the ref, so timers set
    * long ago say it right. Never while the page is out of sight: a phone in a
@@ -413,6 +459,13 @@ export function GuidedCapture({
    */
   const talk = useCallback((text: string) => {
     if (typeof document !== 'undefined' && document.hidden) return;
+    // In a live conversation the same line is said by the voice model, in
+    // its own words: the walkthrough still decides what is said and when.
+    const conversation = liveRef.current;
+    if (conversation?.accepting) {
+      conversation.relay(text);
+      return;
+    }
     speak(text, { lang: SPEECH_TAG[langRef.current] });
   }, []);
 
@@ -570,9 +623,37 @@ export function GuidedCapture({
       stopStream();
       stopVoice();
       stopSpeaking();
+      liveRef.current?.stop();
+      liveRef.current = null;
     },
     [stopStream, stopVoice],
   );
+
+  // Whether there is a live conversation to offer: the server has a key for
+  // it and the browser can carry it. A replayed "after" pass never offers it.
+  const replaying = Boolean(fixedPlan?.length);
+  useEffect(() => {
+    if (!live || replaying) return;
+    let gone = false;
+    void liveAvailable().then((ok) => {
+      if (!gone) setLiveOffered(ok);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [live, replaying]);
+
+  // Back to the start, or no camera: the conversation is over.
+  useEffect(() => {
+    if (stage !== 'plan' && stage !== 'denied' && stage !== 'unsupported') return;
+    liveRef.current?.stop();
+    liveRef.current = null;
+  }, [stage]);
+
+  // The live voice hears about every change of the walk, said or not.
+  useEffect(() => {
+    liveRef.current?.noteState();
+  });
 
   // ── Capture ────────────────────────────────────────────────────────────────
 
@@ -594,6 +675,29 @@ export function GuidedCapture({
       budget,
     );
   }, [budget]);
+
+  const checkCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  /** A small picture for the live voice to look at when somebody points and holds still. */
+  const grabCheckFrame = useCallback((): string | null => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth) return null;
+    const canvas = checkCanvasRef.current ?? document.createElement('canvas');
+    checkCanvasRef.current = canvas;
+    try {
+      return encodeToBudget(
+        canvas,
+        (ctx, edge) => {
+          const scale = Math.min(1, Math.min(edge, LIVE_CHECK_EDGE) / Math.max(video.videoWidth, video.videoHeight));
+          canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+          canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        },
+        LIVE_CHECK_BUDGET_CHARS,
+      );
+    } catch {
+      return null;
+    }
+  }, []);
 
   const grabSignature = useCallback((): Signature | null => {
     const video = videoRef.current;
@@ -1272,6 +1376,8 @@ export function GuidedCapture({
     let lightBy = 0;
     let panExtraMs = 0;
     let torchOn = false;
+    /** Looks the live voice has had at this close-up. */
+    let liveChecks = 0;
 
     const finishStep = (frames?: string[], scoutFrames?: string[]) => {
       if (done) return;
@@ -1422,6 +1528,20 @@ export function GuidedCapture({
           lightBy = now + DARK_GRACE_MS;
           return;
         }
+        // With the live voice, it looks first: "acércate un poco", or the
+        // shot. A look it cannot answer leaves the shutter to decide, as it
+        // always has — pointing and holding still is the person saying "this".
+        const conversation = liveRef.current;
+        if (conversation?.canCheck && liveChecks < LIVE_CHECKS_PER_STEP) {
+          const picture = grabCheckFrame();
+          if (picture) {
+            liveChecks += 1;
+            void conversation.check(picture, words.title).then((verdict) => {
+              if (verdict === 'failed') finishStep();
+            });
+            return;
+          }
+        }
         finishStep();
         return;
       }
@@ -1448,7 +1568,7 @@ export function GuidedCapture({
       sweepStopRef.current = null;
       if (torchOn) void setTorch(false);
     };
-  }, [stage, current, paused, grabFrame, grabSignature, grabGray, torchAvailable, setTorch, talk]);
+  }, [stage, current, paused, grabFrame, grabSignature, grabGray, grabCheckFrame, torchAvailable, setTorch, talk]);
 
   /**
    * The big button, and "listo": starts a sweep waiting at the doorway, ends
@@ -1490,6 +1610,8 @@ export function GuidedCapture({
   // ── Voice ──────────────────────────────────────────────────────────────────
 
   const startVoice = useCallback(() => {
+    // The live voice listens for itself; two listeners would answer twice.
+    if (liveRef.current?.accepting) return;
     const recognition = getRecognition();
     if (!recognition) return;
 
@@ -1641,6 +1763,51 @@ export function GuidedCapture({
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [fullScreen, stopVoice, startVoice, reopenCamera]);
 
+  // The live voice too, wherever the walk is: silent and deaf while the
+  // phone is put away, back on the way back.
+  const liveActive = liveStatus === 'connecting' || liveStatus === 'live';
+  useEffect(() => {
+    if (!liveActive) return;
+    const onVisibility = () => {
+      if (document.hidden) liveRef.current?.pause();
+      else liveRef.current?.resume();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [liveActive]);
+
+  /**
+   * Opens the live conversation for this walkthrough. If it cannot be had,
+   * or drops on the way, the walk carries on with the phone's own voice,
+   * starting with whatever was still unsaid.
+   */
+  const startLive = useCallback(() => {
+    liveRef.current?.stop();
+    setLiveDropped(null);
+    let connected = false;
+    const conversation = new LiveConversation({
+      snapshot: () => liveSnapshotRef.current,
+      act: (action) => liveActRef.current(action),
+      heard: (text) => setHeard(text),
+      status: (status) => {
+        setLiveStatus(status);
+        if (status === 'live') {
+          connected = true;
+          setVoiceOn(true);
+        }
+      },
+      fallback: (unsaid) => {
+        if (liveRef.current === conversation) liveRef.current = null;
+        setLiveDropped(connected ? 'dropped' : 'unavailable');
+        setVoiceOn(false);
+        if (unsaid.length) talk(unsaid.join(' '));
+        if (LISTENING_STAGES.includes(stageRef.current)) startVoice();
+      },
+    });
+    liveRef.current = conversation;
+    void conversation.start(liveConnector(langRef.current));
+  }, [talk, startVoice]);
+
   // ── Start ──────────────────────────────────────────────────────────────────
 
   async function begin() {
@@ -1704,6 +1871,8 @@ export function GuidedCapture({
         setChooseAt(0);
         setStage('choose');
       }
+      // Before the first line is said, so the greeting is the live voice's.
+      if (live && liveOffered && liveWanted && !initial.length) startLive();
       startVoice();
     } catch (err) {
       const name = err instanceof Error ? err.name : '';
@@ -1716,6 +1885,9 @@ export function GuidedCapture({
 
   function finish(slug: string) {
     stopVoice();
+    // A moment to finish its last sentence, with the microphone already off.
+    liveRef.current?.stop(2500);
+    liveRef.current = null;
     const asked = Object.values(scouted).flat();
     const tidying = noteFrom(asked, answers);
     // The tidy-up request rides along with whatever the customer typed, since
@@ -1916,6 +2088,105 @@ export function GuidedCapture({
     }
   }
 
+  // ── The live conversation's view of the walk ───────────────────────────────
+
+  /** What the chooser offers: every kind of space, those that still fit. */
+  const chooserKinds =
+    stage === 'choose'
+      ? SPACE_TEMPLATES.filter((t) => openSpace(t.key, steps, OPEN_WALK_FRAMES - planFrameCount(steps))).map((t) => t.key)
+      : [];
+  const filmedSpaces = [...new Set(shots.map((s) => wordsFor(s.step, lang).spaceLabel))];
+
+  {
+    const at = current ? wordsFor(current, lang) : null;
+    const inSpace = current ? steps.filter((s) => s.spaceKey === current.spaceKey) : [];
+    liveSnapshotRef.current = {
+      stage: LIVE_STAGES.includes(stage) ? (stage as LiveStage) : 'other',
+      lang,
+      chooseFrom,
+      filmed: filmedSpaces,
+      kinds: chooserKinds,
+      space: at?.spaceLabel,
+      stepTitle: at?.title,
+      instruction: at?.spoken,
+      stepNumber: inSpace.findIndex((s) => s.id === current?.id) + 1,
+      stepCount: inSpace.length,
+      mode: current?.mode,
+      sweeping,
+      optional: current?.optional,
+      questions: roomQuestions.map((q) => ({
+        id: q.id,
+        prompt: q.prompt,
+        extraMinutes: q.extraMinutes,
+        answered: answers[q.id] !== undefined,
+      })),
+      mismatch:
+        gateSpace && gateMismatch
+          ? { saw: gateMismatch === 'none' ? 'something that is not part of a home' : gateMismatch, space: at?.spaceLabel ?? '' }
+          : null,
+      chatTopic: openChat ?? null,
+    };
+  }
+
+  /**
+   * What the live voice's tools do: the same functions the buttons call, so
+   * a spoken "listo" and a tapped "Siguiente" cannot do different things.
+   * What it may ask for, and when, was already checked (checkToolCall).
+   */
+  liveActRef.current = (action: LiveAction): string | null => {
+    switch (action.type) {
+      case 'name':
+        acceptNameRef.current(action.name);
+        return null;
+      case 'choose':
+        chooseRef.current(action.kind);
+        return null;
+      case 'finish':
+        finishWalkRef.current();
+        return null;
+      case 'sweep':
+        if (!sweepStartRef.current) return 'The sweep cannot start yet. Wait for the next STATE.';
+        sweepStartRef.current();
+        return null;
+      case 'shot':
+        // The same grace the shutter and the spoken commands honour: a call
+        // arriving as a step begins is about the step before.
+        if (Date.now() - stepStartedAt.current < LEAD_IN_MS) return 'The step just changed. Wait for the person.';
+        primaryRef.current();
+        return null;
+      case 'skip':
+        if (Date.now() - stepStartedAt.current < LEAD_IN_MS) return 'The step just changed. Wait for the person.';
+        advanceRef.current('skip');
+        return null;
+      case 'answer':
+        answerQuestion(action.id, action.yes, 'voice');
+        return null;
+      case 'continue':
+        if (stageRef.current === 'questions') resumeRef.current();
+        else setStage('depth');
+        return null;
+      case 'mismatch': {
+        const key = gateSpace?.spaceKey;
+        if (!key) return 'There is nothing to decide now.';
+        if (action.choice === 'redo') redoSpace(key);
+        else if (action.choice === 'remove') dropSpace(key);
+        else resumeFromQuestions();
+        return null;
+      }
+      case 'detail':
+        setVisitPart(action.detail, 'voice');
+        return null;
+      case 'service':
+        finishRef.current(action.slug);
+        return null;
+      case 'review':
+        if (shots.length === 0) return 'Nothing has been filmed yet.';
+        if (serviceSlug || fixedPlan?.length) finish(serviceSlug ?? DEPTH_SLUGS[0]);
+        else beginChat();
+        return null;
+    }
+  };
+
   // ── Render ─────────────────────────────────────────────────────────────────
 
   if (stage === 'denied' || stage === 'unsupported') {
@@ -2022,6 +2293,32 @@ export function GuidedCapture({
           <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">{copy.planLength}</p>
         </div>
 
+        {/* The live conversation, where there is one. Said before the camera
+            opens, not after: who hears the voice is the person's to decide. */}
+        {live && liveOffered && (
+          <div className="rounded-2xl border p-3 dark:border-white/10" data-testid="live-option">
+            <label className="flex cursor-pointer items-start gap-3">
+              <input
+                type="checkbox"
+                checked={liveWanted}
+                onChange={(e) => setLiveWanted(e.target.checked)}
+                className="mt-1 h-5 w-5 shrink-0 accent-brand-600"
+              />
+              <span>
+                <span className="flex items-center gap-1.5 text-sm font-medium">
+                  <AudioLines className="h-4 w-4 text-brand-600" /> {copy.liveToggle}
+                </span>
+                <span className="mt-0.5 block text-xs text-slate-500 dark:text-slate-400">{copy.liveToggleHint}</span>
+              </span>
+            </label>
+            {liveWanted && (
+              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400" data-testid="live-privacy">
+                {copy.livePrivacy}
+              </p>
+            )}
+          </div>
+        )}
+
         {error && <p className="text-sm text-red-600">{error}</p>}
 
         <button
@@ -2046,12 +2343,8 @@ export function GuidedCapture({
     // "2 de 4" in the bathroom says where somebody is better than "9 de 23".
     const ofSpace = current ? steps.filter((s) => s.spaceKey === current.spaceKey) : [];
     const atInSpace = current ? ofSpace.findIndex((s) => s.id === current.id) : -1;
-    // What the chooser offers: every kind of space, those that still fit.
-    const framesLeft = OPEN_WALK_FRAMES - planFrameCount(steps);
-    const fitting = new Set(
-      stage === 'choose' ? SPACE_TEMPLATES.filter((t) => openSpace(t.key, steps, framesLeft)).map((t) => t.key) : [],
-    );
-    const filmed = [...new Set(shots.map((s) => wordsFor(s.step, lang).spaceLabel))];
+    const fitting = new Set(chooserKinds);
+    const filmed = filmedSpaces;
     /* The camera fills the phone from the moment it opens, like the phone's
        own camera app: nobody should have to scroll to find the viewfinder
        while holding a fridge door open. Everything during the walk — the room
@@ -2079,14 +2372,31 @@ export function GuidedCapture({
               >
                 <X className="h-5 w-5" />
               </button>
-              {/* It is a video: the counter says so, the way a camera app does. */}
-              <span
-                className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-2.5 py-1 text-xs font-semibold tabular-nums"
-                data-testid="rec"
-              >
-                <span className="h-2 w-2 animate-pulse rounded-full bg-white" /> REC {clock(recSeconds)}
-              </span>
+              <div className="flex items-center gap-2">
+                {/* Talking to a voice model is said on screen while it lasts. */}
+                {liveActive && (
+                  <span
+                    className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-2.5 py-1 text-xs font-semibold"
+                    data-testid="live-status"
+                  >
+                    {liveStatus === 'live' ? <AudioLines className="h-3.5 w-3.5" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    {liveStatus === 'live' ? copy.liveOn : copy.liveConnecting}
+                  </span>
+                )}
+                {/* It is a video: the counter says so, the way a camera app does. */}
+                <span
+                  className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-2.5 py-1 text-xs font-semibold tabular-nums"
+                  data-testid="rec"
+                >
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-white" /> REC {clock(recSeconds)}
+                </span>
+              </div>
             </div>
+            {liveDropped && (
+              <p className="mt-2 text-xs text-amber-200" data-testid="live-dropped">
+                {liveDropped === 'dropped' ? copy.liveDropped : copy.liveUnavailable}
+              </p>
+            )}
             {stage !== 'choose' && stage !== 'hello' && words && (
               <>
                 <p className="mt-3 text-xs font-medium uppercase tracking-wide text-white/70">
@@ -2150,7 +2460,7 @@ export function GuidedCapture({
                   <Mic className="h-3.5 w-3.5 shrink-0" />
                   {/* Heard and not understood: said on the screen, never out
                       loud — the phone would hear its own "listo". */}
-                  {heard ? (missed ? `“${heard}” — ${copy.notUnderstood}` : `“${heard}”`) : copy.sayReady}
+                  {heard ? (missed ? `“${heard}” — ${copy.notUnderstood}` : `“${heard}”`) : liveActive ? copy.liveHint : copy.sayReady}
                 </span>
               )}
             </div>

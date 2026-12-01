@@ -189,6 +189,7 @@ export function VideoQuote() {
             <>
               <div className="mx-auto max-w-md text-left">
                 <GuidedCapture
+                  live
                   serviceSlug={serviceSlug}
                   onComplete={({ frames: shot, captions, focus, depthChoices }) =>
                     analyze(shot, captions, serviceSlug, focus, depthChoices)
