@@ -284,9 +284,42 @@ Opcional en **Replit → Secrets**:
   pero el precio sale de una plantilla que no mira las fotos (el análisis lleva
   la advertencia *"Demo estimate"*).
 - El chatbot y WhatsApp pasan de "reglas" a conversación natural completa.
+- El **recorrido conversa en vivo** (ver abajo).
 
 > 🔒 Esta clave va **solo** en Secrets. No la pegues en un chat, en un correo
 > ni en una captura: quien la tenga gasta tu crédito.
+
+### 9b. La conversación en vivo del recorrido
+
+Con la clave puesta, el recorrido de la cámara (portada y `/quote/video`)
+ofrece **«Conversar en vivo con el asistente»**, marcado por defecto. Es como
+una llamada: el cliente habla normal ("ya estoy en la puerta", "aquí no hay
+horno", "sí, el horno también") y el asistente contesta al momento, se deja
+interrumpir y ve lo que enseña la cámara ("acércate un poco").
+
+- **Cuesta por minuto hablado**: unos 30 ¢ a $1 por recorrido. Para que nadie
+  te vacíe el crédito: 6 recorridos por hora por conexión y 200 al día. Cada
+  conversación se corta sola a los 25 minutos y sigue con la voz normal.
+- **El precio no lo pone el asistente.** No lo sabe ni lo puede decir; sale
+  del código, como siempre. Un "sí" que suma minutos solo cuenta si el cliente
+  lo dijo claro.
+- **Si falla** (sin señal, navegador viejo, OpenAI caído), el recorrido sigue
+  solo con la voz del teléfono, como antes. El cliente ve "Se cortó la
+  conversación en vivo".
+- **Para apagarlo**: en Secrets, `LIVE_VOICE` = `off` → vuelve a publicar.
+- **Para cambiar el tope diario**: `LIVE_DAILY_LIMIT` = el número que quieras.
+
+Opcionales (no hace falta tocarlos):
+
+| Secret | Para qué |
+|---|---|
+| `OPENAI_REALTIME_MODEL` | El modelo de voz. Por defecto prueba `gpt-realtime-2.1` y, si tu cuenta no lo tiene, `gpt-realtime` (que OpenAI retira el 20 ene 2027). |
+| `OPENAI_REALTIME_VOICE` | La voz. Por defecto `marin`. |
+| `OPENAI_REALTIME_TRANSCRIBE_MODEL` | Lo que escribe lo que dijo el cliente, para comprobar los "sí". Por defecto `gpt-4o-mini-transcribe`, que **OpenAI apaga el 26 feb 2027**: antes de esa fecha pon aquí su reemplazo (por ejemplo `gpt-transcribe`). Si no, los "sí" que suman minutos se piden tocando la pantalla. |
+
+**Pruébalo tú primero**, con el teléfono, en tu cocina, antes de mandárselo a
+un cliente. Todo lo que hace el asistente está probado con un modelo simulado;
+con el de verdad, solo cuando tú lo uses.
 
 ---
 

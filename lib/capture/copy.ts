@@ -21,6 +21,16 @@ export interface CaptureCopy {
   planTitle: string;
   planIntro: string;
   planLength: string;
+  /** The live conversation (lib/live): the switch, what it is, and who hears it. */
+  liveToggle: string;
+  liveToggleHint: string;
+  livePrivacy: string;
+  liveOn: string;
+  liveConnecting: string;
+  /** On screen only, never said: the words are the ones the person says. */
+  liveHint: string;
+  liveDropped: string;
+  liveUnavailable: string;
   start: string;
   startShort: string;
   opening: string;
@@ -138,6 +148,15 @@ export const COPY: Record<Lang, CaptureCopy> = {
     planIntro:
       'Grabas un video mientras caminas por la casa. Tú me dices por dónde empezar y a dónde ir después; en cada espacio miro primero qué hay y luego te guío. Cuando hayas enseñado todo, me lo dices.',
     planLength: 'Cada espacio lleva un minuto o dos. Yo te digo qué enseñar y espero a que estés listo: me lo dices o lo tocas.',
+    liveToggle: 'Conversar en vivo con el asistente',
+    liveToggleHint: 'Te escucha y te contesta al momento, como en una llamada. Si se corta, sigo con la voz del teléfono.',
+    livePrivacy:
+      'Tu voz y lo que enseña la cámara se procesan en OpenAI para poder conversar. No guardamos tu voz. El precio no lo pone el asistente: sale de lo que se ve.',
+    liveOn: 'En vivo',
+    liveConnecting: 'Conectando…',
+    liveHint: 'háblame normal: «ya estoy en la puerta», «listo», «aquí no hay»',
+    liveDropped: 'Se cortó la conversación en vivo. Sigo con la voz del teléfono.',
+    liveUnavailable: 'No pude abrir la conversación en vivo. Sigo con la voz del teléfono.',
     start: 'Empezar el recorrido',
     startShort: 'Empezar',
     opening: 'Abriendo la cámara…',
@@ -249,6 +268,15 @@ export const COPY: Record<Lang, CaptureCopy> = {
     planIntro:
       'You film a video as you walk through the home. You tell me where to start and where to go next; in each space I look first, then guide you. When you have shown me everything, tell me.',
     planLength: 'Each space takes a minute or two. I tell you what to show me and wait until you are ready: just say it or tap it.',
+    liveToggle: 'Talk live with the assistant',
+    liveToggleHint: 'It hears you and answers right away, like a phone call. If the line drops, the phone’s own voice carries on.',
+    livePrivacy:
+      'Your voice and what the camera shows are processed by OpenAI to hold the conversation. We do not keep your voice. The assistant does not set the price: it comes from what is seen.',
+    liveOn: 'Live',
+    liveConnecting: 'Connecting…',
+    liveHint: 'just talk to me: “I’m at the doorway”, “ready”, “there isn’t one here”',
+    liveDropped: 'The live conversation dropped. Carrying on with the phone’s own voice.',
+    liveUnavailable: 'I could not open the live conversation. Carrying on with the phone’s own voice.',
     start: 'Start the walkthrough',
     startShort: 'Start',
     opening: 'Opening the camera…',

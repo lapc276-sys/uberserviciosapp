@@ -340,6 +340,77 @@ Solo se midió la cámara falsa de Chromium, para garantizar que los tests no
 disparan avisos. Son flojos a propósito. Mídelos con un teléfono antes de
 tocarlos, igual que los de `scene.ts`.
 
+### La conversación en vivo: el modelo habla, el recorrido decide
+
+Decisión del dueño (1 dic 2026), después de la cocina del 30 nov: "que sea
+como cuando estamos hablando en vivo". El reconocedor del teléfono oía
+órdenes sueltas y no contestaba; ahora, donde hay clave, un modelo de voz en
+tiempo real de OpenAI (`lib/live/`) oye, contesta al momento, se deja
+interrumpir y ve la cámara. **El recorrido sigue siendo el que decide.**
+
+- **El modelo no mueve nada por su cuenta.** Pide acciones con herramientas
+  (`LIVE_TOOLS`), y `checkToolCall` las compara con lo que hay en pantalla:
+  `take_shot` en un paneo sin empezar se rechaza, `choose_space` de un espacio
+  que ya no cabe también. Lo que hacen las herramientas son las mismas
+  funciones que los botones (`liveActRef`): un «listo» dicho y un «Siguiente»
+  tocado no pueden hacer cosas distintas.
+- **Lo que dice sale del mismo guion.** `talk()` no habla: le pasa la frase al
+  modelo (`SAY NOW`) con el estado (`STATE`), y el modelo la dice con sus
+  palabras. Lo que una herramienta provoca vuelve con su respuesta (ventana de
+  450 ms), para que diga la instrucción siguiente y no "¡perfecto!" y luego,
+  un turno después, la instrucción.
+- **Un "sí" que suma minutos tiene que estar en lo que se oyó.** Las preguntas
+  con `extraMinutes > 0` y el tipo de limpieza se comprueban contra la
+  transcripción con los mismos `parseYesNo`/`parseDepth`. Sin transcripción o
+  sin claridad, se rechaza ("pregunta otra vez o que lo toque"). Y una frase
+  contesta **una** vez: el "sí" al horno no puede ser también el de la nevera
+  preguntada después (salvo en el mismo turno: "sí, a los dos"). Hay test.
+- **Nunca el precio.** No se le dice, no lo puede poner, y sus instrucciones
+  le prohíben estimarlo. Tampoco juzga si la casa está sucia, ni describe
+  gente, ni nombra marcas, ni el nombre de la empresa (el mismo texto serviría
+  a un tenant). Hay test.
+- **No dice las palabras de orden** (`SELF_HEARD_WORDS`) ni nombra cuartos al
+  preguntar a dónde ir: la regla de "no se oye a sí mismo", contada al modelo.
+- **Mira antes de disparar.** Cuando alguien apunta y se queda quieto, va una
+  foto de 384 px (`check`): el modelo toma la foto o dice qué cambiar
+  ("acércate un poco"). Dos miradas por primer plano; la tercera vez que se
+  queda quieto dispara solo, como sin voz en vivo. Si no contesta en 6 s,
+  decide el disparador. **Eso no es un disparo por tiempo**: lo que dispara es
+  que la persona apuntó y se quedó quieta; el modelo solo podía frenarlo. La
+  foto se borra de la conversación después de su respuesta (se paga en cada
+  turno).
+- **Salir de la app lo calla y lo deja sordo**: micrófono apagado, salida
+  muda, respuesta cancelada.
+- **Si se cae, sigue la voz del teléfono** con lo que faltaba por decir
+  (`fallback`), y la pantalla lo dice. A los 25 minutos se corta igual: es
+  dinero.
+- **Solo en las páginas de Klaudy** (`QuickQuote`, `VideoQuote`, prop `live`).
+  Nunca en `HostedQuote` (los clientes de un tenant gastando la clave de la
+  plataforma), ni en el piloto, ni en una segunda pasada (`fixedPlan`). Hay
+  test.
+- **La privacidad se dice antes de abrir la cámara**: la voz y lo que enseña
+  la cámara van a OpenAI; no guardamos la voz. El interruptor viene marcado
+  donde se ofrece, y se puede desmarcar.
+- **La clave del navegador es temporal** (`/api/live/session`): el servidor
+  pide a OpenAI un secreto con la sesión ya fijada. 6 por hora por IP y 200
+  al día por instancia (`LIVE_DAILY_LIMIT`); `LIVE_VOICE=off` lo apaga. Todo
+  "no" es un recorrido con la voz de siempre, nunca un error.
+- **Fechas que caducan**: `gpt-realtime` se retira el 20 ene 2027 (por eso se
+  prueba antes `gpt-realtime-2.1`) y `gpt-4o-mini-transcribe` se apaga el 26
+  feb 2027 (`OPENAI_REALTIME_TRANSCRIBE_MODEL`). Sin transcripción no se
+  rompe nada: los "sí" que suman minutos se piden en pantalla.
+
+Lo probado es la lógica, con una línea falsa (`tests/live.test.ts`,
+`tests/live.spec.ts`). **Lo no probado es OpenAI de verdad**: los nombres de
+los eventos de la API GA, que acepte imágenes por el canal de datos y el eco
+en un teléfono real. La documentación de OpenAI estaba bloqueada desde aquí;
+se construyó con lo que dicen las búsquedas, y cada pieza dudosa falla hacia
+la voz de siempre. La primera prueba real es del dueño, con el teléfono.
+
+Los tiempos (450 ms, 2,5 s de espera de transcripción, 6 s de mirada,
+`eagerness: 'low'`, 25 min) son hipótesis con nombre, como todos los del
+recorrido.
+
 ### Nada de lo que dice el bot puede ser una respuesta
 
 El altavoz llega al micrófono y la protección es un temporizador: un resultado
@@ -746,6 +817,13 @@ vio y en el orden del barrido, que la cámara cabe en la pantalla sin hacer
 scroll y que el botón de la cámara está arriba. Los specs recorren la casa con
 `tests/helpers/walk.ts`: si cambia el texto de un botón del recorrido, se
 cambia ahí una vez.
+`live.spec.ts` hace de modelo de voz con una línea falsa
+(`window.__KLAUDY_LIVE_FAKE__`): que el aviso de privacidad sale antes de la
+cámara, que el modelo mueve el recorrido solo con herramientas y se le
+rechaza lo que la pantalla no permite, que un "sí" que suma minutos solo
+cuenta si se oyó, que salir de la app apaga el micrófono, y que si la línea
+falla sigue la voz del teléfono. Sin esa línea falsa, un navegador de tests
+(`navigator.webdriver`) nunca abre una sesión de pago.
 El resto de specs
 corren con el navegador en `es-US` (`playwright.config.ts`): leen palabras en
 español de la pantalla, y el recorrido ahora habla el idioma del teléfono.
@@ -758,8 +836,8 @@ admin (`ADMIN_EMAIL`/`ADMIN_PASSWORD`, del entorno o de `.env.local`); sin
 la IA está en pantalla antes de calificar, que después no se puede cambiar, y
 que la muestra llega al panel contada como a ciegas.
 
-Si tocas `lib/capture/scene.ts`, `lib/capture/guide.ts` o
-`components/capture/GuidedCapture.tsx`, **ejecútalos**. Un fallo ahí no aparece
+Si tocas `lib/capture/scene.ts`, `lib/capture/guide.ts`,
+`components/capture/GuidedCapture.tsx` o `lib/live/`, **ejecútalos**. Un fallo ahí no aparece
 en pantalla: aparece en la cocina de un cliente. Lo mismo con
 `components/pilot/capture.ts`, `HandsFree.tsx` y `recordingStore.ts`: un fallo
 ahí es película perdida, y no se ve hasta que alguien busca un video que no

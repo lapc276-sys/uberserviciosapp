@@ -301,7 +301,7 @@ export function QuickQuote({ locale }: { locale: Locale }) {
           )}
           {/* The page's language is the walkthrough's starting language; the
               walkthrough still lets them switch. */}
-          <GuidedCapture onComplete={priceFromCamera} locale={locale} />
+          <GuidedCapture onComplete={priceFromCamera} locale={locale} live />
         </div>
       ) : (
         <div className="space-y-5">
