@@ -400,12 +400,17 @@ interrumpir y ve la cámara. **El recorrido sigue siendo el que decide.**
   feb 2027 (`OPENAI_REALTIME_TRANSCRIBE_MODEL`). Sin transcripción no se
   rompe nada: los "sí" que suman minutos se piden en pantalla.
 
-Lo probado es la lógica, con una línea falsa (`tests/live.test.ts`,
-`tests/live.spec.ts`). **Lo no probado es OpenAI de verdad**: los nombres de
-los eventos de la API GA, que acepte imágenes por el canal de datos y el eco
-en un teléfono real. La documentación de OpenAI estaba bloqueada desde aquí;
-se construyó con lo que dicen las búsquedas, y cada pieza dudosa falla hacia
-la voz de siempre. La primera prueba real es del dueño, con el teléfono.
+La lógica está probada con una línea falsa (`tests/live.test.ts`,
+`tests/live.spec.ts`). Contra OpenAI de verdad (1 dic 2026): acepta la
+sesión completa a la primera (`gpt-realtime-2.1`, transcripción, ruido
+`far_field`, `semantic_vad`, las 13 herramientas). Los eventos, el canal
+`oai-events`, los mensajes `system`, las imágenes `input_image` y los ids
+propios de las fotos coinciden con la referencia oficial.
+`scripts/live-check.ts` repite la comprobación en una línea, sin abrir
+conversación. **Lo que no está probado es una conversación de voz**: el eco,
+la latencia y si el modelo sigue sus instrucciones solo se ven con un
+teléfono, y el proxy de la sesión en la nube no deja pasar WebRTC ni
+WebSocket. Esa prueba es del dueño.
 
 Los tiempos (450 ms, 2,5 s de espera de transcripción, 6 s de mirada,
 `eagerness: 'low'`, 25 min) son hipótesis con nombre, como todos los del

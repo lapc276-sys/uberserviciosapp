@@ -317,9 +317,21 @@ Opcionales (no hace falta tocarlos):
 | `OPENAI_REALTIME_VOICE` | La voz. Por defecto `marin`. |
 | `OPENAI_REALTIME_TRANSCRIBE_MODEL` | Lo que escribe lo que dijo el cliente, para comprobar los "sí". Por defecto `gpt-4o-mini-transcribe`, que **OpenAI apaga el 26 feb 2027**: antes de esa fecha pon aquí su reemplazo (por ejemplo `gpt-transcribe`). Si no, los "sí" que suman minutos se piden tocando la pantalla. |
 
+**¿Tu clave y tu saldo sirven para esto?** En el Shell de Replit:
+
+```
+npx tsx scripts/live-check.ts
+```
+
+Responde «OK: OpenAI acepta la conversación en vivo…» o por qué no: 401 es
+una clave mala y 429 es que no queda saldo. No gasta nada: no abre ninguna
+conversación.
+
 **Pruébalo tú primero**, con el teléfono, en tu cocina, antes de mandárselo a
-un cliente. Todo lo que hace el asistente está probado con un modelo simulado;
-con el de verdad, solo cuando tú lo uses.
+un cliente. Ábrelo en Chrome (o Safari en iPhone), no dentro de la app de
+Replit: ahí el micrófono a menudo no funciona. Que OpenAI acepta la
+configuración ya está comprobado (1 dic 2026). La conversación de voz de
+verdad solo se puede probar con un teléfono.
 
 ---
 
