@@ -8,6 +8,7 @@ import { saveVisionAnalysis, createLead } from '@/lib/data';
 import { framesAreSafe, validateCaptions, FRAME_ERROR, MAX_FRAMES } from '@/lib/vision/input';
 import { archiveFrames } from '@/lib/vision/archive';
 import { PRODUCT_PREFERENCES } from '@/lib/vision/types';
+import { coerceBrief } from '@/lib/reports/brief';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -47,6 +48,14 @@ const schema = z.object({
   consentTraining: z.boolean().optional(),
   serviceSlug: z.string().refine((s) => services.some((x) => x.slug === s), 'Unknown service'),
   city: z.string().max(120).optional(),
+  /**
+   * What the customer told the walkthrough — name, what they typed, the
+   * closing chat, repairs — for the job report. Checked field by field in
+   * coerceBrief, where a bad field is dropped rather than failing the quote.
+   * It is stored and nothing else: never shown to the analyzer, never read by
+   * the price.
+   */
+  brief: z.unknown().optional(),
   contact: z
     .object({
       name: z.string().max(120).optional(),
@@ -157,6 +166,7 @@ export async function POST(req: Request) {
       analysis,
       quote,
       contactEmail: contact?.email,
+      brief: coerceBrief(parsed.data.brief),
     });
   } catch (err) {
     console.error('[vision] could not store the analysis; returning the quote anyway', err);

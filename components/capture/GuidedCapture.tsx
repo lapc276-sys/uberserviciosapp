@@ -142,6 +142,11 @@ export interface GuidedResult {
    */
   focus?: string;
   /**
+   * Only what the customer typed, without the tidy-up note `focus` carries
+   * for the model — for the job report, which shows it in their words.
+   */
+  request?: string;
+  /**
    * What they said when asked "inside the oven?" in each room.
    *
    * Keyed "<roomType>:<object>". A "no" is carried as explicitly as a "yes":
@@ -1904,6 +1909,7 @@ export function GuidedCapture({
       captions: shots.map((s) => captionFor(s.step)),
       serviceSlug: slug,
       focus: focusNotes || undefined,
+      request: focus.trim() || undefined,
       depthChoices: depthChoicesFrom(asked, answers),
       spaces: [...new Set(shots.map((s) => wordsFor(s.step, lang).spaceLabel))],
       name: name ?? undefined,

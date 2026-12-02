@@ -134,6 +134,15 @@ export function QuickQuote({ locale }: { locale: Locale }) {
           // Changes what the crew plan may spray, never the price.
           products: visit?.products,
           city: 'Brooklyn',
+          // For the job report only: stored beside the analysis, never shown
+          // to the model and never part of the price.
+          brief: {
+            name: result.name,
+            request: result.request,
+            visit,
+            repairs: result.repairs,
+            lang: result.lang,
+          },
         }),
       });
       const { data, failure } = await readJson<any>(res);

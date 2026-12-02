@@ -49,6 +49,17 @@ export interface VisionQuote {
 
 const COMMERCIAL_SERVICES = new Set(['office-cleaning', 'commercial-cleaning', 'post-construction-cleaning']);
 
+/**
+ * How far the quote may move either way, as a share of the midpoint. Lower
+ * confidence widens the band; a confident read quotes tightly. The job report
+ * shows the same band in hours, so the team and the customer are told the
+ * same uncertainty.
+ */
+export function quoteSpread(confidence: number): number {
+  const c = Math.min(1, Math.max(0, Number.isFinite(confidence) ? confidence : 0));
+  return 0.08 + (1 - c) * 0.22;
+}
+
 export function priceFromAnalysis(
   analysis: PropertyAnalysis,
   opts: {
@@ -70,8 +81,7 @@ export function priceFromAnalysis(
   const hours = analysis.totalMinutes / 60;
   const labor = Math.max(minimumJob, hours * hourlyRate);
 
-  // Lower confidence widens the band; a confident read quotes tightly.
-  const spread = 0.08 + (1 - analysis.confidence) * 0.22;
+  const spread = quoteSpread(analysis.confidence);
   const low = Math.round(labor * (1 - spread));
   const high = Math.round(labor * (1 + spread));
 

@@ -149,6 +149,20 @@ muestras de calibración de cada trabajo se guardan de verdad.
 
 ✅ **Resultado:** entra a `https://TU-URL/admin/login` con ese email y contraseña. Panel protegido con roles.
 
+### 3b. El informe de cada trabajo (para ti y para quien limpia)
+
+Cada cotización hecha con la cámara tiene un informe. Dice cuántas horas lleva, en qué cuartos está el trabajo, qué está fácil, qué pidió el cliente y qué contó de la casa. No lleva precios.
+
+1. Entra a **Admin → AI Vision → Recent analyses**.
+2. En la columna **Informe**, toca **Ver**.
+3. Arriba sale **Enlace para el equipo**. Tócalo para copiarlo, o usa **Enviar por WhatsApp** para mandárselo a quien va a hacer el trabajo.
+   - Ese enlace abre **solo ese informe**, sin iniciar sesión, durante **30 días**.
+   - Lleva el nombre del cliente y quién vive en la casa: mándalo solo a quien va a ir.
+
+⚠️ **Sin base de datos (Paso 2), los informes se borran** cada vez que la app se reinicia o vuelves a publicar, y los enlaces que mandaste dejan de abrir.
+
+⚠️ **Si cambias `AUTH_SECRET`**, todos los enlaces del equipo dejan de funcionar (y todos tienen que volver a iniciar sesión). Es la manera de anularlos todos de golpe.
+
 ---
 
 ## Paso 4 — Stripe (cobrar dinero) · Gratis abrir · ~20 min

@@ -3,7 +3,7 @@
 import { useRef, useState } from 'react';
 import { Upload, Loader2, Sparkles, ArrowRight, AlertTriangle, Clock, Users, ShoppingBag } from 'lucide-react';
 import { extractFrames, readImages, DEFAULT_FRAME_COUNT } from '@/lib/vision/frames';
-import { GuidedCapture } from '@/components/capture/GuidedCapture';
+import { GuidedCapture, type GuidedResult } from '@/components/capture/GuidedCapture';
 import { readJson } from '@/lib/http';
 import { formatDuration } from '@/lib/vision/estimate';
 import { formatCurrency } from '@/lib/utils';
@@ -79,6 +79,7 @@ export function VideoQuote() {
     service: string,
     focus?: string,
     depthChoices?: Record<string, 'surface' | 'deep'>,
+    walk?: GuidedResult,
   ) {
     setError('');
     setAnalysis(null);
@@ -93,7 +94,21 @@ export function VideoQuote() {
         headers: { 'Content-Type': 'application/json' },
         // The room questions are asked on this page too; their answers have
         // to reach the price or the questions are theatre.
-        body: JSON.stringify({ frames: extracted, captions, serviceSlug: service, city, focus, depthChoices }),
+        body: JSON.stringify({
+          frames: extracted,
+          captions,
+          serviceSlug: service,
+          city,
+          focus,
+          depthChoices,
+          // From the walkthrough's closing chat: what the crew plan may spray
+          // (never the price), and the brief the job report shows. Neither is
+          // shown to the model.
+          products: walk?.visit?.products,
+          brief: walk
+            ? { name: walk.name, request: walk.request, visit: walk.visit, repairs: walk.repairs, lang: walk.lang }
+            : undefined,
+        }),
       });
 
       const { data, failure } = await readJson<any>(res);
@@ -191,8 +206,8 @@ export function VideoQuote() {
                 <GuidedCapture
                   live
                   serviceSlug={serviceSlug}
-                  onComplete={({ frames: shot, captions, focus, depthChoices }) =>
-                    analyze(shot, captions, serviceSlug, focus, depthChoices)
+                  onComplete={(walk) =>
+                    analyze(walk.frames, walk.captions, serviceSlug, walk.focus, walk.depthChoices, walk)
                   }
                   fallback={
                     <button

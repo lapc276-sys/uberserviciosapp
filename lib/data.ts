@@ -1,5 +1,6 @@
 import { prisma, isDbConfigured } from './db';
 import type { PropertyAnalysis } from './vision/types';
+import { coerceBrief, type JobBrief } from './reports/brief';
 
 /**
  * Data-access layer. One API for the app; two backends underneath:
@@ -699,8 +700,16 @@ export async function saveVisionAnalysis(input: {
   analysis: { rooms: unknown[]; totalMinutes: number; condition: string; confidence: number; source: string };
   quote: { low: number; high: number };
   contactEmail?: string;
+  /**
+   * What the customer told the walkthrough, for the job report. Kept inside
+   * the same payload under its own key, so it needs no migration, and split
+   * off again on the way out (getVisionAnalysis) so nothing that reads the
+   * analysis carries it by accident. Never part of the analysis itself.
+   */
+  brief?: JobBrief;
 }): Promise<string> {
   const id = `vis_${Date.now().toString(36)}`;
+  const payload = input.brief ? { ...input.analysis, brief: input.brief } : input.analysis;
   const record: VisionAnalysisRecord = {
     id,
     serviceSlug: input.serviceSlug,
@@ -718,7 +727,7 @@ export async function saveVisionAnalysis(input: {
 
   if (!isDbConfigured || !prisma) {
     memory.visionAnalyses.unshift(record);
-    analysisPayloads.set(id, input.analysis);
+    analysisPayloads.set(id, payload);
     return id;
   }
 
@@ -734,7 +743,7 @@ export async function saveVisionAnalysis(input: {
       source: input.analysis.source,
       quoteLow: input.quote.low,
       quoteHigh: input.quote.high,
-      payload: input.analysis as any,
+      payload: payload as any,
       contactEmail: input.contactEmail,
     },
   });
@@ -750,6 +759,14 @@ export interface StoredAnalysis {
   city: string | null;
   createdAt: string;
   analysis: PropertyAnalysis;
+  /** What the customer told the walkthrough. Only the job report reads it. */
+  brief?: JobBrief;
+}
+
+/** The analysis and the customer's brief, apart again. */
+function splitPayload(payload: unknown): { analysis: PropertyAnalysis; brief?: JobBrief } {
+  const { brief, ...analysis } = (payload ?? {}) as PropertyAnalysis & { brief?: unknown };
+  return { analysis: analysis as PropertyAnalysis, brief: coerceBrief(brief) };
 }
 
 /**
@@ -763,7 +780,7 @@ export async function getVisionAnalysis(id: string): Promise<StoredAnalysis | nu
     const record = memory.visionAnalyses.find((r) => r.id === id);
     const payload = analysisPayloads.get(id);
     if (!record || !payload) return null;
-    return { id, serviceSlug: record.serviceSlug, city: record.city, createdAt: record.createdAt, analysis: payload as PropertyAnalysis };
+    return { id, serviceSlug: record.serviceSlug, city: record.city, createdAt: record.createdAt, ...splitPayload(payload) };
   }
   const row = await prisma.visionAnalysis.findUnique({ where: { id } }).catch(() => null);
   if (!row) return null;
@@ -772,7 +789,7 @@ export async function getVisionAnalysis(id: string): Promise<StoredAnalysis | nu
     serviceSlug: row.serviceSlug,
     city: row.city,
     createdAt: row.createdAt.toISOString(),
-    analysis: row.payload as unknown as PropertyAnalysis,
+    ...splitPayload(row.payload),
   };
 }
 

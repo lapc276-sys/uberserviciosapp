@@ -545,6 +545,63 @@ el precio: el limpiahornos y el quitamoho con cloro se **sustituyen** (no se
 quitan: el moho sigue ahí), y el ácido del baño sigue esperando al enjuague,
 porque el peróxido y el ácido tampoco se mezclan.
 
+### El informe del trabajo: dónde está el esfuerzo, sin minutos por cuarto y sin dinero
+
+`/informe/<id>` (`lib/reports/job.ts`). Es lo que lee una empresa, o quien
+va a hacer el trabajo, antes de aceptarlo: "unas 2 h 45; la mayor parte en la
+cocina, que tiene grasa; el baño está limpio; no se vio pelo". Responde la
+pregunta del dueño: ¿el precio es justo y dónde está el esfuerzo?
+
+- **Los cuartos se ordenan, no se cronometran.** Van del que más trabajo da
+  al que menos. En cada uno: "lo que más tiempo lleva: el horno y la
+  campana", ordenado con la misma cuenta con que se cobró. Ni un minuto por
+  cuarto: es la regla del cronómetro (un objetivo en pantalla es un objetivo
+  al que se trabaja). Al plan se le quitan los minutos de los datos, no solo
+  de la pantalla. Se quedan los tiempos de actuación de los productos
+  ("déjalo actuar 20 min"): eso es química, no un objetivo.
+- **Sin dinero.** Ni precio, ni coste, ni margen: el informe se manda a quien
+  hace el trabajo.
+- **Las horas llevan la misma banda que el precio** (`quoteSpread`, la misma
+  función). El titular va redondeado a 5 min: "unas 2 h 32" promete una
+  precisión que la banda de debajo desmiente.
+- **Cada frase sale de un número, con plantilla.**
+  - Los niveles APPA dicen la suciedad, y solo del nivel 3 en adelante.
+  - Los conteos dicen qué hay que apartar.
+  - Las tablas de materiales y de daños dicen el cuidado y "ya estaba así".
+  - Nada lo escribe el modelo.
+- **Lo fácil se dice igual de claro que lo difícil**: "solo hace falta
+  mantenimiento en el baño", "no se vio pelo". En el texto no van adjetivos
+  después de una lista de cuartos: "la cocina y el baño" no concuerdan con
+  ninguno.
+- **Lo que pidió el cliente es una instrucción, y lo que no, no está en las
+  horas.** Esto último se dice: los platos que nadie preguntó, o un "no" a la
+  nevera en una limpieza a fondo. Un "sí" que el análisis final no pudo cobrar
+  (no vio el horno) sale aparte, en ámbar, para confirmarlo antes de ir.
+- **Lo que dijo el cliente viaja en `brief`**: el nombre, lo que escribió, la
+  charla del final y los arreglos.
+  - El servidor lo guarda junto al análisis (en el mismo `payload`, sin
+    migración), y `getVisionAnalysis` lo separa al leerlo.
+  - **Nunca llega al modelo ni al precio**, y la respuesta al navegador no lo
+    devuelve. Hay un test que espía al analizador.
+    `conversation.spec.ts` comprueba que el resto de la petición sigue
+    limpio.
+  - `coerceBrief` lo revisa campo a campo. Un campo raro se cae; la
+    cotización sigue. Los arreglos solo pueden nombrar etiquetas de la tabla
+    de daños.
+- **Dos maneras de entrar, y ninguna más**: una sesión de admin, o un enlace
+  firmado para ese informe.
+  - El enlace (`lib/reports/link.ts`) es un HMAC con una clave derivada de
+    `AUTH_SECRET` y dura 30 días.
+  - Todo lo demás es 404, no una página de login: "esto existe, inicia
+    sesión" ya le dice algo a un desconocido.
+  - Con un enlace no se fabrica otro: solo el admin los genera.
+  - Cambiar `AUTH_SECRET` anula todos los enlaces. En producción sin
+    `AUTH_SECRET` no hay enlaces, en vez de enlaces firmados con una clave
+    que está en el repositorio.
+- **La página no lleva la marca de Klaudy** (`app/informe`, fuera de
+  `(marketing)`), para que un tenant pueda usarla algún día. Pide que no la
+  indexen y no manda el token en el `Referer`.
+
 ### Dos idiomas completos, no veinte a medias
 
 El recorrido habla y entiende **español e inglés** (`lib/capture/lang.ts`,
@@ -889,7 +946,13 @@ ZIP lleva exactamente los bytes que el teléfono firmó. Necesita el login de
 admin (`ADMIN_EMAIL`/`ADMIN_PASSWORD`, del entorno o de `.env.local`); sin
 él se salta. `pilot-blind.spec.ts`, con el mismo login, comprueba que nada de
 la IA está en pantalla antes de calificar, que después no se puede cambiar, y
-que la muestra llega al panel contada como a ciegas.
+que la muestra llega al panel contada como a ciegas. `report.spec.ts` también
+usa ese login. Comprueba cuatro cosas del informe:
+- sin sesión ni enlace no existe (404);
+- el enlace del equipo lo abre en un navegador que nunca inició sesión;
+- ese enlace no abre otro informe, y tampoco si se le cambia un carácter;
+- lo que dijo el cliente en el recorrido (nombre, gato, gabinete roto, lo que
+  escribió) llega a él.
 
 Si tocas `lib/capture/scene.ts`, `lib/capture/guide.ts`,
 `components/capture/GuidedCapture.tsx` o `lib/live/`, **ejecútalos**. Un fallo ahí no aparece

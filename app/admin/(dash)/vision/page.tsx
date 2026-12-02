@@ -259,6 +259,7 @@ export default async function VisionAdminPage() {
                   <th className="p-4">Actual</th>
                   <th className="p-4">Quote</th>
                   <th className="p-4">Engine</th>
+                  <th className="p-4">Informe</th>
                   <th className="p-4">Timer</th>
                 </tr>
               </thead>
@@ -297,6 +298,18 @@ export default async function VisionAdminPage() {
                         >
                           {r.source === 'vision-llm' ? 'Vision AI' : 'Demo'}
                         </span>
+                      </td>
+                      <td className="p-4">
+                        {/* What the job is, for the company and for whoever
+                            does it: hours, where the work is, what the customer
+                            asked. The team link is made on that page. */}
+                        <a
+                          href={`/informe/${encodeURIComponent(r.id)}`}
+                          className="text-brand-600 underline"
+                          data-testid="report-link"
+                        >
+                          Ver
+                        </a>
                       </td>
                       <td className="p-4">
                         {/* The crew's timer for this job: its rooms become the

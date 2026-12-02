@@ -189,7 +189,11 @@ function pretreatmentsFor(products?: ProductPreference): Pretreatment[] {
   return PRETREATMENTS.map((p) => (ECO_SWAP[p.supply] ? { ...p, name: ECO_SWAP[p.supply] } : p));
 }
 
-function spanishLabels(rooms: RoomAnalysis[]): string[] {
+/**
+ * "Cocina", "Baño 1", "Baño 2" — numbered only when a type repeats. Exported
+ * so the job report names rooms exactly as the plan beside it does.
+ */
+export function spanishLabels(rooms: RoomAnalysis[]): string[] {
   const totals = new Map<string, number>();
   for (const r of rooms) totals.set(r.type, (totals.get(r.type) ?? 0) + 1);
   const seen = new Map<string, number>();

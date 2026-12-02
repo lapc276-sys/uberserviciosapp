@@ -126,12 +126,22 @@ test('answers in the rooms and the closing chat reach the price and the message'
   // "Ecológicos" reaches the crew plan.
   expect(sent.products).toBe('eco');
   // Who the customer is, and who lives there, never reaches the model or the
-  // price. (Frames left out of the search: base64 spells "Ana" by chance.)
-  const { frames: _frames, ...words } = sent;
+  // price. It travels in `brief` alone, which the server stores for the job
+  // report and never hands to the analyzer — tests/report.test.ts spies on
+  // the analyzer to prove it. Everything else in the request stays clean.
+  // (Frames left out of the search: base64 spells "Ana" by chance.)
+  const { frames: _frames, brief, ...words } = sent;
   const toModel = JSON.stringify(words);
-  for (const personal of ['Ana', 'perro', 'Mascotas', 'Niños', 'hace tiempo']) {
+  for (const personal of ['Ana', 'perro', 'dog', 'Mascotas', 'Niños', 'kids', 'hace tiempo', 'rarely']) {
     expect(toModel).not.toContain(personal);
   }
+  // The brief carries it, for the people doing the job.
+  expect(brief).toMatchObject({
+    name: 'Ana',
+    lang: 'es',
+    visit: { kids: false, pets: 'dog', frequency: 'rarely', when: 'this_week', timeOfDay: 'morning', products: 'eco', tools: 'customer' },
+    repairs: [{ place: 'Cocina', items: ['gabinete o cajón roto'] }],
+  });
 
   // And everything said reaches the owner, when there is a WhatsApp to send to.
   // The booking button specifically — the page header has WhatsApp links too.

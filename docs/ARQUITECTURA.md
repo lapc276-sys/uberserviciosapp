@@ -275,6 +275,9 @@ pasos que obligan a abrir la puerta.
 | Conversación en vivo: qué puede pedir el modelo y qué se le revisa | `lib/live/protocol.ts` |
 | Conversación en vivo: el director en el teléfono | `lib/live/controller.ts` |
 | Conversación en vivo: la línea WebRTC y la clave temporal | `lib/live/client.ts`, `lib/live/session.ts`, `app/api/live/session/route.ts` |
+| Informe del trabajo: horas, dónde está el esfuerzo, lo que pidió el cliente | `lib/reports/job.ts`, `components/reports/JobReportView.tsx`, `app/informe/[id]/page.tsx` |
+| Informe: el enlace firmado para el equipo | `lib/reports/link.ts` |
+| Informe: lo que dijo el cliente, guardado aparte del modelo y del precio | `lib/reports/brief.ts` |
 | Codificación de fotogramas | `lib/vision/frames.ts` |
 | Prompt y llamada al VLM | `lib/vision/analyzer.ts` |
 | Constantes de tiempo | `lib/vision/model.ts` |
