@@ -6,13 +6,54 @@ error y no lo es.
 
 ## Qué es esto
 
-Un **motor de cotización** para empresas de limpieza: apuntas un teléfono a una
-habitación y sale un precio defendible (minutos, personas, coste).
-
-El marketplace que hay en el código fue el plan original. Sigue ahí y funciona,
-pero **no es el foco**. No lo amplíes sin preguntar.
+Un **motor de cotización** para trabajo físico en casas, empezando por la
+limpieza: apuntas un teléfono a una habitación y sale un precio defendible
+(minutos, personas, coste).
 
 Arquitectura con diagramas: `docs/ARQUITECTURA.md`.
+
+## Hacia dónde va: personas, no empresas
+
+Decisión del dueño (2 dic 2026). El negocio es un marketplace de **personas
+individuales**, como Uber. Alguien que sale de su trabajo y quiere un ingreso
+extra recibe una oferta en el teléfono (limpiar una casa, pintar una pared,
+sacar la basura) y decide si la acepta. Las empresas pueden usar el motor,
+promediando las métricas de su gente, pero no son el centro.
+
+Lo que lo hace distinto es el motor: **nadie va a ciegas**. El cliente sabe
+por qué paga lo que paga. Quien trabaja sabe cuánto esfuerzo es antes de
+aceptar.
+
+- **Las horas las pone el motor y el precio de la hora lo pone cada persona.**
+  El cliente compara totales (los mismos minutos × la tarifa de cada uno)
+  junto con sus calificaciones. La tarifa sale de la oferta y la demanda, no
+  "del ojo".
+- **Se paga el trabajo, no el reloj.** El cliente paga los minutos del motor.
+  Quien va más rápido gana más por hora, y quien va más lento no encarece la
+  casa. Es la regla del ritmo de más abajo, que no cambia.
+- **El precio nunca sale de quién es el cliente**, y eso tampoco cambia: ni
+  el barrio, ni los ingresos, ni lo que pagó antes. La distancia del
+  trabajador sí cuenta, porque es trabajo.
+- **Aceptar o rechazar es libre, sin castigo.** El GPS va solo mientras la
+  persona está disponible o en un trabajo. Que cada uno ponga su precio y
+  elija qué acepta es lo que lo mantiene independiente.
+- Seguro, verificación de antecedentes, calificaciones y beneficios para quien
+  trabaja (membresías, ayudas), como en las apps grandes.
+- Más adelante, con los mismos datos y con consentimiento: informes de estado
+  de antes y después (administradores, Airbnb) y aseguradoras.
+
+**Por decidir:**
+- Si el trabajo se lo queda el primero que acepta (como Uber, y como hace hoy
+  `JobOffer`) o si el cliente elige entre los que aceptaron, cada uno con su
+  tarifa (como TaskRabbit).
+- Un mínimo por hora en cada ciudad, para que competir no sea bajar hasta
+  donde nadie puede vivir.
+- Cómo se cobra el viaje.
+- El orden de salida. La propuesta es empezar con la gente de confianza de
+  Klaudy en Brooklyn hasta medir que el precio acierta.
+
+El marketplace que ya hay en el código (`Pro`, `JobOffer`, `Booking`,
+`Payout` con Stripe Connect) es la base. Se amplía por fases, y preguntando.
 
 ## Reglas que no se rompen
 
