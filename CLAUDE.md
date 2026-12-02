@@ -12,22 +12,32 @@ limpieza: apuntas un teléfono a una habitación y sale un precio defendible
 
 Arquitectura con diagramas: `docs/ARQUITECTURA.md`.
 
-## Hacia dónde va: personas, no empresas
+## Hacia dónde va: tres caminos, una apuesta
 
-Decisión del dueño (2 dic 2026). El negocio es un marketplace de **personas
-individuales**, como Uber. Alguien que sale de su trabajo y quiere un ingreso
-extra recibe una oferta en el teléfono (limpiar una casa, pintar una pared,
-sacar la basura) y decide si la acepta. Las empresas pueden usar el motor,
-promediando las métricas de su gente, pero no son el centro.
+Decisión del dueño (2 dic 2026). El motor es el mismo en los tres caminos.
+Cuál de ellos es el negocio lo dirá el mercado cuando se empiece a vender:
 
-Lo que lo hace distinto es el motor: **nadie va a ciegas**. El cliente sabe
-por qué paga lo que paga. Quien trabaja sabe cuánto esfuerzo es antes de
-aceptar.
+1. **Un marketplace de personas individuales, como Uber.** Es la apuesta
+   inicial. Alguien que sale de su trabajo y quiere un ingreso extra recibe
+   una oferta en el teléfono (limpiar una casa, pintar una pared, sacar la
+   basura) y decide si la acepta.
+2. **El motor para empresas**, que lo usan con su gente. Sus métricas son el
+   promedio de sus trabajadores.
+3. **El motor para profesionales independientes** que tienen su propio
+   servicio y sus propios clientes.
 
-- **Las horas las pone el motor y el precio de la hora lo pone cada persona.**
-  El cliente compara totales (los mismos minutos × la tarifa de cada uno)
-  junto con sus calificaciones. La tarifa sale de la oferta y la demanda, no
-  "del ojo".
+En los tres, lo que lo hace distinto es el motor: **nadie va a ciegas**. El
+cliente sabe por qué paga lo que paga, y quien trabaja sabe cuánto esfuerzo es
+antes de aceptar.
+
+En el marketplace:
+
+- **El dueño se inclina por que la plataforma ponga el precio, como Uber**:
+  las horas del motor por el valor de la hora en esa ciudad. Quien trabaja ve
+  las horas, la distancia y lo que gana, y decide. Lo que la gente acepta y
+  rechaza es la oferta y la demanda, y de ahí se aprende cuánto vale la hora.
+  Sigue abierta la otra opción: que cada persona ponga su tarifa y el cliente
+  elija, como TaskRabbit.
 - **Se paga el trabajo, no el reloj.** El cliente paga los minutos del motor.
   Quien va más rápido gana más por hora, y quien va más lento no encarece la
   casa. Es la regla del ritmo de más abajo, que no cambia.
@@ -35,17 +45,16 @@ aceptar.
   el barrio, ni los ingresos, ni lo que pagó antes. La distancia del
   trabajador sí cuenta, porque es trabajo.
 - **Aceptar o rechazar es libre, sin castigo.** El GPS va solo mientras la
-  persona está disponible o en un trabajo. Que cada uno ponga su precio y
-  elija qué acepta es lo que lo mantiene independiente.
+  persona está disponible o en un trabajo. Que cada uno elija qué acepta es lo
+  que lo mantiene independiente.
 - Seguro, verificación de antecedentes, calificaciones y beneficios para quien
   trabaja (membresías, ayudas), como en las apps grandes.
 - Más adelante, con los mismos datos y con consentimiento: informes de estado
   de antes y después (administradores, Airbnb) y aseguradoras.
 
 **Por decidir:**
-- Si el trabajo se lo queda el primero que acepta (como Uber, y como hace hoy
-  `JobOffer`) o si el cliente elige entre los que aceptaron, cada uno con su
-  tarifa (como TaskRabbit).
+- Qué pasa si nadie acepta: si sube la oferta, y si eso lo paga el cliente o
+  sale del margen.
 - Un mínimo por hora en cada ciudad, para que competir no sea bajar hasta
   donde nadie puede vivir.
 - Cómo se cobra el viaje.
