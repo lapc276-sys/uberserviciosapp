@@ -1,5 +1,6 @@
 import { prisma, isDbConfigured } from '../db';
 import type { RoomType } from '../vision/types';
+import type { MotionCounts } from '../workers/motion';
 
 /**
  * Live time logging, persisted the same two ways as everything else: Postgres
@@ -38,6 +39,9 @@ export interface Segment {
   startedAt: string;
   endedAt?: string;
   minutes?: number;
+  /** Counted by the phone in hands-free mode; absent when not counted. */
+  steps?: number;
+  bends?: number;
 }
 
 export type QualityResult = 'ok' | 'redo';
@@ -71,8 +75,24 @@ export interface Session {
   startedAt: string;
   endedAt?: string;
   totalMinutes?: number;
+  /** How hard it was for this person, 1–10, answered at "Me voy". */
+  effort?: number;
+  /** Door to door, counted by the phone in hands-free mode. */
+  steps?: number;
+  bends?: number;
+  motionVersion?: string;
   segments: Segment[];
   quality: QualityRecord[];
+}
+
+/** What "Me voy" can bring with it. */
+export interface Finishing {
+  /** Counted while the room being closed was open. */
+  closing?: MotionCounts;
+  /** Counted door to door. */
+  total?: MotionCounts;
+  motionVersion?: string;
+  effort?: number;
 }
 
 /** The person, once, whichever door they log from. See prisma `Worker`. */
@@ -135,6 +155,10 @@ function fromRow(row: any): Session {
     startedAt: row.startedAt.toISOString(),
     endedAt: row.endedAt?.toISOString(),
     totalMinutes: row.totalMinutes ?? undefined,
+    effort: row.effort ?? undefined,
+    steps: row.steps ?? undefined,
+    bends: row.bends ?? undefined,
+    motionVersion: row.motionVersion ?? undefined,
     segments: (row.segments ?? []).map((s: any) => ({
       id: s.id,
       roomType: s.roomType,
@@ -149,6 +173,8 @@ function fromRow(row: any): Session {
       startedAt: s.startedAt.toISOString(),
       endedAt: s.endedAt?.toISOString(),
       minutes: s.minutes ?? undefined,
+      steps: s.steps ?? undefined,
+      bends: s.bends ?? undefined,
     })),
     quality: (row.qualityChecks ?? []).map((q: any) => ({
       id: q.id,
@@ -333,9 +359,11 @@ export async function startRoom(
   roomType: string,
   task?: string,
   detail: SegmentDetail = {},
+  /** Counted while the room this one replaces was open. */
+  closingMotion?: MotionCounts,
 ): Promise<StartRoomResult> {
   const session = (await openSession(loggedBy)) ?? (await startSession(loggedBy));
-  const closed = await closeOpenSegment(loggedBy);
+  const closed = await closeOpenSegment(loggedBy, closingMotion);
   const now = new Date();
   const fields = {
     roomKey: detail.roomKey,
@@ -416,8 +444,11 @@ async function listSessionsBy(loggedBy: string, limit: number): Promise<Session[
   return rows.map(fromRow);
 }
 
-/** Closes the running segment and returns it, or null if none was open. */
-export async function closeOpenSegment(loggedBy: string): Promise<Segment | undefined> {
+/**
+ * Closes the running segment and returns it, or null if none was open.
+ * `motion` is what the phone counted while it was open, when it counted.
+ */
+export async function closeOpenSegment(loggedBy: string, motion?: MotionCounts): Promise<Segment | undefined> {
   const session = await openSession(loggedBy);
   if (!session) return undefined;
   const open = session.segments.find((s) => !s.endedAt);
@@ -425,27 +456,29 @@ export async function closeOpenSegment(loggedBy: string): Promise<Segment | unde
 
   const endedAt = new Date().toISOString();
   const minutes = minutesBetween(open.startedAt, endedAt);
+  const counted = motion ? { steps: motion.steps, bends: motion.bends } : {};
 
   if (!isDbConfigured || !prisma) {
     const target = memory.find((s) => s.id === session.id)!;
     const seg = target.segments.find((s) => s.id === open.id)!;
     seg.endedAt = endedAt;
     seg.minutes = minutes;
+    Object.assign(seg, counted);
     return seg;
   }
 
   await prisma.activitySegment.update({
     where: { id: open.id },
-    data: { endedAt: new Date(endedAt), minutes },
+    data: { endedAt: new Date(endedAt), minutes, ...counted },
   });
-  return { ...open, endedAt, minutes };
+  return { ...open, endedAt, minutes, ...counted };
 }
 
-export async function endSession(loggedBy: string): Promise<Session | null> {
-  await closeOpenSegment(loggedBy);
+export async function endSession(loggedBy: string, finishing: Finishing = {}): Promise<Session | null> {
+  await closeOpenSegment(loggedBy, finishing.closing);
   const session = await openSession(loggedBy);
   if (!session) return null;
-  return finish(session, new Date().toISOString(), false);
+  return finish(session, new Date().toISOString(), false, finishing);
 }
 
 /**
@@ -471,20 +504,27 @@ export async function closeForgottenSession(loggedBy: string): Promise<Session |
   return finish(fresh, ends[ends.length - 1] ?? session.startedAt, true);
 }
 
-async function finish(session: Session, endedAt: string, closedLate: boolean): Promise<Session> {
+async function finish(session: Session, endedAt: string, closedLate: boolean, finishing: Finishing = {}): Promise<Session> {
   const total = session.segments.reduce((sum, s) => sum + (s.excluded ? 0 : (s.minutes ?? 0)), 0);
+  // Only what was actually given: an unanswered "¿qué tan duro fue?" stays
+  // empty, and a phone that counted nothing records nothing, not zero.
+  const extra = {
+    ...(finishing.effort !== undefined ? { effort: finishing.effort } : {}),
+    ...(finishing.total ? { steps: finishing.total.steps, bends: finishing.total.bends, motionVersion: finishing.motionVersion } : {}),
+  };
 
   if (!isDbConfigured || !prisma) {
     const target = memory.find((s) => s.id === session.id)!;
     target.endedAt = endedAt;
     target.totalMinutes = total;
     if (closedLate) target.closedLate = true;
+    Object.assign(target, extra);
     return target;
   }
 
   const row = await prisma.activitySession.update({
     where: { id: session.id },
-    data: { endedAt: new Date(endedAt), totalMinutes: total, closedLate },
+    data: { endedAt: new Date(endedAt), totalMinutes: total, closedLate, ...extra },
     include: INCLUDE,
   });
   return fromRow(row);

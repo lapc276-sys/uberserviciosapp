@@ -240,6 +240,18 @@ export default async function TimingsPage() {
                     {!s.endedAt && ' · still open'}
                   </span>
                 </div>
+                {/* The load beside the minutes: how hard it was for the person
+                    (1–10) and, in hands-free mode, what the phone counted. */}
+                {(s.effort !== undefined || s.steps !== undefined) && (
+                  <p className="mt-1 text-xs text-slate-500" data-testid="job-effort">
+                    {[
+                      s.effort !== undefined ? `Effort ${s.effort}/10` : null,
+                      s.steps !== undefined ? `${s.steps.toLocaleString()} steps · ${(s.bends ?? 0).toLocaleString()} bends door to door` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {s.segments.map((seg) => (
                     <span
@@ -250,6 +262,7 @@ export default async function TimingsPage() {
                       {seg.taskKey ? seg.task : (ROOM_LABELS[seg.roomType as RoomType] ?? seg.roomType)}{' '}
                       <span className="tabular-nums text-slate-500">
                         {typeof seg.minutes === 'number' ? `${seg.minutes}m` : 'running'}
+                        {typeof seg.steps === 'number' && ` · ${seg.steps} steps · ${seg.bends ?? 0} bends`}
                       </span>
                     </span>
                   ))}

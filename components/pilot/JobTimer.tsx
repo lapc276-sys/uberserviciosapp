@@ -7,6 +7,7 @@ import type { Session, Segment, SessionSpan } from '@/lib/activity/store';
 import type { JobRoom } from '@/lib/workers/job';
 import type { DurationEstimate } from '@/lib/workers/pace';
 import type { JobVoiceAction } from '@/lib/workers/voice';
+import { MOTION_VERSION, motionBetween, startMotionMeter, type MotionCounts, type MotionMeter } from '@/lib/workers/motion';
 import { HandsFree, unlockAudio, type HandsFreeHandle, type HandsFreeSetup, type RecordingSummary } from './HandsFree';
 import { HandsFreeConsent } from './HandsFreeConsent';
 import { Leftovers } from './Leftovers';
@@ -83,6 +84,9 @@ const FEELINGS: { value: 'good' | 'normal' | 'tired'; label: string }[] = [
   { value: 'tired', label: 'Cansado' },
 ];
 
+/** The actions that close a room, and so carry what was counted in it. */
+const CLOSES_A_ROOM = new Set(['room', 'pause', 'end']);
+
 const CONFIDENCE_LABEL: Record<DurationEstimate['confidence'], string> = {
   provisional: 'estimación inicial, todavía no aprendida',
   low: 'pocos datos todavía',
@@ -147,6 +151,20 @@ export function JobTimer({ analysisId }: { analysisId?: string }) {
   // Re-renders the running clocks without touching the server.
   const [now, setNow] = useState(() => Date.now());
   const started = useRef(false);
+  // "¿Qué tan duro fue?" at "Me voy": optional, 1–10.
+  const [effort, setEffort] = useState<number | null>(null);
+  // Steps and bends, counted from "Llegué" while hands-free keeps the screen
+  // on (lib/workers/motion.ts). `counted` is the count at the last room
+  // boundary the server accepted; a room's own count is the difference.
+  const meterRef = useRef<MotionMeter | null>(null);
+  const counted = useRef<MotionCounts>({ steps: 0, bends: 0 });
+  const openRef = useRef<Segment | null>(null);
+
+  useEffect(() => {
+    openRef.current = state?.openSegment ?? null;
+  }, [state]);
+
+  useEffect(() => () => meterRef.current?.stop(), []);
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -154,9 +172,20 @@ export function JobTimer({ analysisId }: { analysisId?: string }) {
   }, []);
 
   const send = useCallback(
-    async (body: Record<string, unknown> | null) => {
+    async (request: Record<string, unknown> | null) => {
       setBusy(true);
       setError('');
+      let body = request;
+      // What the phone counted rides with the action that closes the room.
+      // A late close of a forgotten job was not counted, so it carries none.
+      let snapshot: MotionCounts | null = null;
+      if (body && meterRef.current && CLOSES_A_ROOM.has(String(body.action)) && !body.forgotten) {
+        snapshot = meterRef.current.snapshot();
+        if (snapshot) {
+          const segment = openRef.current ? motionBetween(counted.current, snapshot) : undefined;
+          body = { ...body, motion: { ...(segment ? { segment } : {}), total: snapshot, version: MOTION_VERSION } };
+        }
+      }
       try {
         const url = body || !analysisId ? '/api/activity' : `/api/activity?analysis=${encodeURIComponent(analysisId)}`;
         const res = await fetch(url, {
@@ -168,6 +197,13 @@ export function JobTimer({ analysisId }: { analysisId?: string }) {
         if (failure || !data || !res.ok) {
           setError(failure ?? 'No se pudo guardar. Revisa la señal y prueba otra vez.');
           return;
+        }
+        // Only once the server has it: a failed request leaves the room open,
+        // and the retry carries the same steps plus whatever came after.
+        if (snapshot) counted.current = snapshot;
+        if (body && !data.session) {
+          meterRef.current?.stop();
+          meterRef.current = null;
         }
         if (data.finished) setDone(data.finished);
         if (data.job) lastJob.current = data.job;
@@ -232,6 +268,25 @@ export function JobTimer({ analysisId }: { analysisId?: string }) {
                 {share !== null && <span className="ml-1.5 text-sm">· {share}%</span>}
               </dd>
             </div>
+            {/* The effort, beside the minutes: what the day cost, not only how long it was. */}
+            {(session.steps !== undefined || session.effort !== undefined) && (
+              <div className="space-y-2 border-t border-emerald-200 pt-3 dark:border-emerald-900/40" data-testid="effort-summary">
+                {session.steps !== undefined && (
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-sm text-emerald-900/70 dark:text-emerald-200/70">Pasos · inclinaciones</dt>
+                    <dd className="text-lg font-medium tabular-nums text-emerald-900 dark:text-emerald-100">
+                      {session.steps.toLocaleString('es-US')} · {(session.bends ?? 0).toLocaleString('es-US')}
+                    </dd>
+                  </div>
+                )}
+                {session.effort !== undefined && (
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-sm text-emerald-900/70 dark:text-emerald-200/70">Qué tan duro fue</dt>
+                    <dd className="text-lg font-medium text-emerald-900 dark:text-emerald-100">{session.effort} de 10</dd>
+                  </div>
+                )}
+              </div>
+            )}
           </dl>
         </div>
 
@@ -246,6 +301,9 @@ export function JobTimer({ analysisId }: { analysisId?: string }) {
                     {s.task && <span className="text-slate-400"> · {s.task}</span>}
                   </span>
                   <span className="font-medium tabular-nums">
+                    {typeof s.steps === 'number' && (
+                      <span className="mr-2 text-xs font-normal text-slate-400">{s.steps.toLocaleString('es-US')} pasos</span>
+                    )}
                     {typeof s.minutes === 'number' ? `${s.minutes}m` : '—'}
                   </span>
                 </li>
@@ -410,6 +468,12 @@ export function JobTimer({ analysisId }: { analysisId?: string }) {
           onClick={() => {
             // The tap is what lets the phone beep later, with no hand free.
             if (handsFree) unlockAudio();
+            // Hands-free keeps the screen on, so the sensors keep arriving;
+            // in a pocket they would stop with the screen. Counted from the
+            // door, like the clock.
+            meterRef.current?.stop();
+            meterRef.current = handsFree ? startMotionMeter() : null;
+            counted.current = { steps: 0, bends: 0 };
             void send({
               action: 'start',
               ...(job ? { analysisId: job.analysisId } : {}),
@@ -496,10 +560,39 @@ export function JobTimer({ analysisId }: { analysisId?: string }) {
       await stopFilming();
       setLeaving(false);
       setRedoRooms(null);
-      void send({ action: 'end', ...body });
+      const rated = effort;
+      setEffort(null);
+      void send({ action: 'end', ...body, ...(rated ? { effort: rated } : {}) });
     };
     return (
       <>
+        {/* The internal half of the load, as sport measures it: how hard it
+            was for THIS person. Optional, like "¿cómo llegas?": a question
+            that insists gets a "5" every time and the answer means nothing. */}
+        <div className="rounded-2xl border p-5 dark:border-white/10" data-testid="effort">
+          <h2 className="font-semibold">
+            ¿Qué tan duro fue hoy? <span className="font-normal text-slate-400">(si quieres)</span>
+          </h2>
+          <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
+            1 = muy fácil · 5 = duro · 10 = agotador. Mide el esfuerzo de cada persona; no cambia ningún precio.
+          </p>
+          <div className="mt-3 grid grid-cols-5 gap-2">
+            {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
+              <button
+                key={n}
+                type="button"
+                aria-pressed={effort === n}
+                onClick={() => setEffort(effort === n ? null : n)}
+                className={`min-h-[48px] rounded-xl border-2 text-base font-semibold tabular-nums ${
+                  effort === n ? 'border-brand-600 bg-brand-50 text-brand-800 dark:bg-brand-950/40 dark:text-brand-200' : 'dark:border-white/15'
+                }`}
+              >
+                {n}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className="rounded-2xl border p-5 dark:border-white/10">
           <h2 className="font-semibold">¿Hubo que repetir algo?</h2>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
@@ -552,6 +645,7 @@ export function JobTimer({ analysisId }: { analysisId?: string }) {
           onClick={() => {
             setLeaving(false);
             setRedoRooms(null);
+            setEffort(null);
           }}
           className="min-h-[44px] w-full text-sm text-slate-500 underline dark:text-slate-400"
         >

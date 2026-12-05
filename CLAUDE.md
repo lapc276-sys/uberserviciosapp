@@ -747,6 +747,42 @@ persona × tarea × estado.
 Todos los cortes (8, 30, 25%, 3 empresas, 20 cuartos, 30% de sobrecoste por
 defecto) son hipótesis con nombre en el código, como las constantes de tiempo.
 
+### El esfuerzo se mide por persona: pasos, inclinaciones y qué tan duro fue
+
+Pedido del dueño (5 dic 2026), ordenando una casa con juguetes por todas
+partes: "siempre terminas haciendo varios viajes". Se mide como en el
+deporte, con carga externa y carga interna (`docs/APRENDIZAJE.md` §5c).
+
+- **Pasos e inclinaciones los cuenta el teléfono** (`lib/workers/motion.ts`),
+  por cuarto, **solo en manos libres**. Allí la pantalla sigue encendida; en
+  el bolsillo el navegador deja de oír los sensores, y medio conteo parecería
+  uno entero. Sin muestras, el campo queda **vacío, nunca en 0**.
+- **El contador cuenta oscilaciones, no alturas.**
+  - Un paso tiene que subir 1,2 m/s² desde el valle anterior. Un umbral de
+    altura perdía los pasos suaves y los dobles (talón y despegue).
+  - Más de 3 pasos por segundo no es caminar: corta la racha.
+  - Solo cuentan rachas de 4 o más pasos.
+  - Pasar el paño o la mopa mueve el teléfono de lado y no cuenta.
+  - "Arriba" se aprende de cómo va puesto el teléfono. Una inclinación es
+    pasar de 45° durante 0,6 s.
+  - Todos los cortes son hipótesis (`MOTION_RULES`), probadas solo con
+    señales sintéticas (`tests/motion.test.ts`). Lo que no ve: agacharse con
+    la espalda recta, y el teléfono en la cabeza confunde mirar abajo con
+    inclinarse. `MOTION_VERSION` va con cada conteo, y los sensores crudos se
+    guardan para recontar.
+- **"¿Qué tan duro fue hoy?", 1–10, en *Me voy*.** Es opcional, como "¿cómo
+  llegas?", y vale para cualquier modo. Es la mitad interna. La pantalla dice
+  que no cambia ningún precio.
+- **Sin edad, otra vez.** El dueño lo pidió: "en cada nivel de edad el
+  esfuerzo es distinto". Es verdad, y por eso se mide el esfuerzo de cada
+  persona en vez de suponerlo por su edad. Motivos en `docs/APRENDIZAJE.md`
+  §5b, ahora con el legal: en Nueva York los independientes están protegidos
+  contra la discriminación por edad desde 2020. Hay un test que vigila que
+  `Worker` no tenga edad ni cuerpo.
+- **Todavía no entra en ninguna estimación ni precio.** Primero se mide. Lo
+  primero que corregirá, con trabajos suficientes, son los 15 s por cosa
+  llevada a otro cuarto (`TIDY_SECONDS.elsewhere`).
+
 ### Manos libres: la voz marca, la cámara graba, y el teléfono no habla
 
 `components/pilot/HandsFree.tsx`. El teléfono va en la cabeza o el pecho, no
@@ -986,6 +1022,11 @@ usa ese login. Comprueba cuatro cosas del informe:
 - ese enlace no abre otro informe, y tampoco si se le cambia un carácter;
 - lo que dijo el cliente en el recorrido (nombre, gato, gabinete roto, lo que
   escribió) llega a él.
+
+`effort.spec.ts`, con el mismo login, hace manos libres con un caminar
+sintético (eventos `devicemotion` en tiempo real). Comprueba que los pasos del
+cuarto llegan al trabajo, y que "¿qué tan duro fue?" se guarda y sale en el
+resumen.
 
 Si tocas `lib/capture/scene.ts`, `lib/capture/guide.ts`,
 `components/capture/GuidedCapture.tsx` o `lib/live/`, **ejecútalos**. Un fallo ahí no aparece

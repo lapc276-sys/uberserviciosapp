@@ -666,6 +666,23 @@ model ActivitySession {
    */
   closedLate     Boolean @default(false)
 
+  /**
+   * How hard the job was for this person, 1–10, asked at "Me voy" — the
+   * internal half of the load, the way sport measures it (session RPE:
+   * rating × minutes). Optional; never part of a price. See
+   * lib/workers/motion.ts and CLAUDE.md.
+   */
+  effort        Int?
+  /**
+   * Door to door, counted by the phone in hands-free mode (the screen stays
+   * on; in a pocket the browser stops hearing the sensors). Null when not
+   * counted — never 0 for "not measured".
+   */
+  steps         Int?
+  bends         Int?
+  /** Which counting rules produced them (MOTION_VERSION). */
+  motionVersion String?
+
   startedAt    DateTime  @default(now())
   endedAt      DateTime?
   /**
@@ -725,6 +742,13 @@ model ActivitySegment {
    */
   excluded         Boolean @default(false)
   excludedReason   String?
+  /**
+   * Steps and bends while this room or task was open, counted by the phone
+   * in hands-free mode. Null when not counted. The session says which rules
+   * counted them (motionVersion).
+   */
+  steps            Int?
+  bends            Int?
 
   startedAt DateTime
   endedAt   DateTime?

@@ -278,6 +278,45 @@ No entran, y el motivo es técnico:
 4. **En el pitch resta.** "Aprende el ritmo de cada persona con su propio
    trabajo" es la frase que se financia. "Predice la productividad por edad y
    cuerpo" es la primera que marca cualquier revisión de un inversor.
+5. **Y en Nueva York es un riesgo legal.** Desde el 11 ene 2020, la Ley de
+   Derechos Humanos de la ciudad protege también a los independientes contra
+   la discriminación por edad. Repartir trabajos o pagar distinto por edad
+   es justo lo que esa ley prohíbe. (No es consejo legal.)
+
+El dueño volvió a pedirlo el 5 dic 2026: "en cada nivel de edad el esfuerzo es
+distinto". Es verdad, y por eso se mide **el esfuerzo de cada persona**, no su
+edad (siguiente apartado). Lo que la edad cambia aparece igual en sus números,
+y sin suponerlo por un grupo.
+
+### 5c. El esfuerzo, como lo mide el deporte
+
+Dos trabajos de 2 h no son el mismo día si uno es pasar el paño y el otro
+llevar juguetes de cuarto en cuarto. El deporte lo mide en dos mitades, y aquí
+se miden las dos (5 dic 2026):
+
+| Mitad | Qué es | Cómo se mide aquí |
+|---|---|---|
+| **Carga externa** | Lo que se hizo: pasos, inclinaciones | El teléfono en manos libres, por cuarto (`lib/workers/motion.ts`) |
+| **Carga interna** | Lo que le costó a esa persona | "¿Qué tan duro fue hoy?", 1–10, en *Me voy*. Por minutos es la *session RPE* del deporte |
+
+- **Solo en manos libres.** Con el teléfono en el bolsillo la pantalla se
+  apaga y el navegador deja de oír los sensores. Un conteo a medias parecería
+  el de todo el día. Un día haría falta una app nativa para contar en el
+  bolsillo.
+- **Por persona.** Dos personas con la misma carga externa no terminan
+  igual de cansadas. Esa diferencia es la que la edad intentaba adivinar, y
+  aquí se mide.
+- **Todavía no entra en ninguna estimación.** Primero se mide. Con trabajos
+  suficientes, "pasos por cada cosa llevada a su sitio" corrige los 15 s de
+  `TIDY_SECONDS.elsewhere`, que hoy salen de fábricas. Es la misma regla que
+  con las constantes de tiempo: no se ajusta con cuatro trabajos.
+- **Nunca en el precio del cliente**, igual que el ritmo. Sirve para la
+  oferta ("mucho ir y venir"), la agenda (no juntar dos días durísimos) y, a
+  la larga, el pago.
+
+Por medir, pendiente: la **exposición a productos** (minutos de cloro, ácido o
+amoníaco por persona y por mes), que sale del plan del trabajo. Hace daño
+aunque no se note hoy, y quien trabaja tiene derecho a saberlo.
 
 ---
 

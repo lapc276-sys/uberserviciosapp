@@ -47,6 +47,12 @@ import { ROOM_TYPES } from '@/lib/vision/types';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+/** Steps and bends, as the phone counted them. Bounded: three hours of walking is not 200 000 steps. */
+const counts = z.object({
+  steps: z.number().int().min(0).max(100_000),
+  bends: z.number().int().min(0).max(10_000),
+});
+
 const schema = z.object({
   action: z.enum(['start', 'room', 'pause', 'end', 'cancel', 'exclude']),
   /** Required for 'room' when no job is linked. */
@@ -74,6 +80,21 @@ const schema = z.object({
   /** On 'exclude'. */
   segmentId: z.string().max(64).optional(),
   reason: z.string().trim().max(200).optional(),
+  /**
+   * Counted by the phone in hands-free mode (lib/workers/motion.ts): what
+   * happened while the room this action closes was open, and door to door so
+   * far. A measurement, not a prediction — predictions still come only from
+   * the server.
+   */
+  motion: z
+    .object({
+      segment: counts.optional(),
+      total: counts.optional(),
+      version: z.string().max(20).optional(),
+    })
+    .optional(),
+  /** On 'end': how hard the job was for this person, 1–10. */
+  effort: z.number().int().min(1).max(10).optional(),
 });
 
 interface JobView {
@@ -184,20 +205,26 @@ export async function POST(req: Request) {
         // buttons, and the rest by voice in hands-free mode.
         const extra = body.taskKey ? room.tasks.find((e) => e.taskKey === body.taskKey) : undefined;
         if (body.taskKey && !extra) return NextResponse.json({ error: 'unknown_task' }, { status: 422 });
-        await startRoom(loggedBy, room.type, extra?.label ?? body.task, {
-          roomKey: room.key,
-          taskKey: extra?.taskKey,
-          depth: extra?.depth,
-          predictedMinutes: extra ? extra.predictedMinutes : room.predictedMinutes,
-          together: body.together,
-        });
+        await startRoom(
+          loggedBy,
+          room.type,
+          extra?.label ?? body.task,
+          {
+            roomKey: room.key,
+            taskKey: extra?.taskKey,
+            depth: extra?.depth,
+            predictedMinutes: extra ? extra.predictedMinutes : room.predictedMinutes,
+            together: body.together,
+          },
+          body.motion?.segment,
+        );
         break;
       }
 
       if (!body.roomType || !(ROOM_TYPES as readonly string[]).includes(body.roomType)) {
         return NextResponse.json({ error: 'unknown_room' }, { status: 422 });
       }
-      await startRoom(loggedBy, body.roomType, body.task, { together: body.together });
+      await startRoom(loggedBy, body.roomType, body.task, { together: body.together }, body.motion?.segment);
       break;
     }
 
@@ -205,11 +232,19 @@ export async function POST(req: Request) {
     // how the minutes spent carrying equipment back to the van get counted as
     // overhead instead of being charged to whichever room was last open.
     case 'pause':
-      await closeOpenSegment(loggedBy);
+      await closeOpenSegment(loggedBy, body.motion?.segment);
       break;
 
     case 'end': {
-      const finished = body.forgotten ? await closeForgottenSession(loggedBy) : await endSession(loggedBy);
+      // A job closed late was not counted to its end, so it keeps no totals.
+      const finished = body.forgotten
+        ? await closeForgottenSession(loggedBy)
+        : await endSession(loggedBy, {
+            closing: body.motion?.segment,
+            total: body.motion?.total,
+            motionVersion: body.motion?.version,
+            effort: body.effort,
+          });
       if (finished && !body.forgotten) await recordRedo(finished, body.redo, body.redoRooms);
       return NextResponse.json({
         session: null,
