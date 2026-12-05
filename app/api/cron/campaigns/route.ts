@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { runCampaigns } from '@/lib/marketing/campaigns';
+import { cronAuthorized } from '@/lib/cron-auth';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -11,17 +12,11 @@ export const maxDuration = 60;
  *
  * `?dryRun=1` reports who would be contacted without sending anything, which
  * is how you sanity-check a segment before mailing real customers.
+ *
+ * Production without CRON_SECRET refuses to run — see lib/cron-auth.ts.
  */
-function authorized(req: Request): boolean {
-  const secret = process.env.CRON_SECRET;
-  if (!secret) return true; // not configured (dev/preview)
-  const auth = req.headers.get('authorization');
-  const url = new URL(req.url);
-  return auth === `Bearer ${secret}` || url.searchParams.get('key') === secret;
-}
-
 export async function GET(req: Request) {
-  if (!authorized(req)) return new NextResponse('Unauthorized', { status: 401 });
+  if (!cronAuthorized(req)) return new NextResponse('Unauthorized', { status: 401 });
 
   const dryRun = new URL(req.url).searchParams.get('dryRun') === '1';
   const result = await runCampaigns({ dryRun });

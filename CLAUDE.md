@@ -661,6 +661,39 @@ El nombre sale de `NEXT_PUBLIC_ENGINE_NAME` porque todavía no está decidido. E
 valor por defecto es deliberadamente soso: un marcador que describe la cosa se
 arregla luego, tomar prestada la marca de limpieza no se nota hasta que es tarde.
 
+### En Vercel: plan Pro, y las tablas solo las cambia producción
+
+Decisión del dueño (5 dic 2026): la app se publica en Vercel. Replit era
+lento, y en sus pruebas se usaba el botón Run, que es el modo desarrollo. El
+repositorio ya estaba conectado a dos proyectos de Vercel (`uberserviciosapp`
+y `visionhome`), y **cada publicación fallaba en 0–1 s**, antes de construir.
+Los pasos están en `SETUP.md` → *Publicar en Vercel*.
+
+- **Plan Pro, no Hobby.** Los recordatorios corren cada hora (`vercel.json`), y
+  Hobby rechaza la publicación entera con una tarea más frecuente que diaria.
+  **No los pases a una vez al día** para que quepa: el aviso de 2 h antes
+  tiene una ventana de ±1 h (`app/api/cron/reminders`) y dejaría de llegar.
+- **Las tablas las cambia `scripts/vercel-build.mjs`**, el `buildCommand` de
+  `vercel.json`.
+  - Hace `prisma db push` **solo en producción** y por la dirección directa
+    (`DATABASE_URL_UNPOOLED`).
+  - Las *previews* comparten la base de datos: con Neon gratis no tienen rama
+    propia. Una rama sin fusionar no puede cambiar las tablas de la app viva.
+  - **Nunca `--accept-data-loss`**: un cambio que borraría datos tumba el
+    build, y sigue publicada la versión anterior.
+- **`DATABASE_URL` es la dirección con pooler**, y la gestiona la integración
+  de Neon. `lib/db-url.ts` le añade `pgbouncer=true`, que Prisma necesita
+  detrás de PgBouncer. En `SETUP.md` está la misma regla puesta a mano para
+  Supabase.
+- **Sin base de datos, Vercel no guarda nada**: las copias de la app aparecen
+  y desaparecen, y la memoria se va con ellas. Los límites por instancia
+  (`LIVE_DAILY_LIMIT`, los de por IP) son ahí más flojos que en un solo
+  servidor.
+- **Las tareas programadas no corren en producción sin `CRON_SECRET`**
+  (`lib/cron-auth.ts`). Antes, sin clave corrían para cualquiera, y el
+  repositorio es público: cualquiera podía lanzar una campaña a todos los
+  clientes con solo ver la ruta. En desarrollo siguen corriendo sin clave.
+
 ### El registro público no funciona sin base de datos, y por eso se niega
 
 Un slug es único porque Postgres tiene un índice único encima. La memoria no

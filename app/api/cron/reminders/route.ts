@@ -6,6 +6,7 @@ import { getService } from '@/lib/config/services';
 import { timezoneForCity } from '@/lib/config/cities';
 import { hoursUntil } from '@/lib/timezone';
 import { site } from '@/lib/config/site';
+import { cronAuthorized } from '@/lib/cron-auth';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -19,14 +20,8 @@ export const dynamic = 'force-dynamic';
  * per-booking flag so it fires exactly once.
  *
  * Secure with CRON_SECRET: Vercel Cron sends `Authorization: Bearer <secret>`.
+ * Production without it refuses to run — see lib/cron-auth.ts.
  */
-function authorized(req: Request): boolean {
-  const secret = process.env.CRON_SECRET;
-  if (!secret) return true; // not configured (dev/preview) → allow
-  const auth = req.headers.get('authorization');
-  const url = new URL(req.url);
-  return auth === `Bearer ${secret}` || url.searchParams.get('key') === secret;
-}
 
 /** Widest candidate window: yesterday-ish through tomorrow, plus win-back reach. */
 function utcDateStr(offsetDays: number): string {
@@ -42,7 +37,7 @@ const REVIEW_AFTER_HOURS = -4; // ~4h after the appointment started
 const WINBACK_AFTER_HOURS = -24 * 7;
 
 export async function GET(req: Request) {
-  if (!authorized(req)) return new NextResponse('Unauthorized', { status: 401 });
+  if (!cronAuthorized(req)) return new NextResponse('Unauthorized', { status: 401 });
 
   const now = new Date();
   // Pull a generous window (UTC dates bracket every market's local date).

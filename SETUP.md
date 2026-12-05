@@ -3,9 +3,9 @@
 Esta guía te lleva de cero a un negocio **en vivo y cobrando**, paso a paso.
 Cada pieza se activa sola al pegar su variable de entorno — no hay que tocar código.
 
-La app vive en **Replit**. Si algún día quieres llevarla a Vercel, está al
-final ([Alternativa: Vercel](#alternativa-vercel)); no hace falta cambiar código
-para ninguna de las dos.
+Desde diciembre de 2026 la app se publica en **Vercel**: los pasos están al
+final ([Publicar en Vercel](#publicar-en-vercel)). Los de Replit siguen aquí
+por si hiciera falta volver; ninguna de las dos necesita cambiar código.
 
 > **Regla de oro:** haz los pasos en orden. Los pasos 1–4 son el mínimo para operar y cobrar.
 > Para que la **cotización por cámara** mire de verdad las fotos hace falta
@@ -718,31 +718,105 @@ mueve la mediana entera. No cambies precios con eso.
 
 ---
 
-## Alternativa: Vercel
+## Publicar en Vercel
 
-No hace falta. Está aquí por si algún día quieres mudar la app.
+Desde diciembre de 2026 la app se publica en Vercel. Es la empresa que hace
+Next.js (el sistema de la app), es más rápida que Replit, y **cada cambio
+tiene su propia dirección de prueba**.
 
-La app es Next.js estándar, y el `vercel.json` y el `.replit` conviven en el
-repositorio: cada plataforma lee el suyo e ignora el otro. **Mudarse no
-cambia ni una línea de código.**
+Tu cuenta ya existe y el repositorio ya está conectado. Hasta ahora, cada
+publicación falló en un segundo, antes de construir nada. Esto es lo que
+falta, en orden. Son unos 30 minutos.
 
-### Cómo se publica allí
+### 1. Plan Pro ($20 al mes): imprescindible
 
-1. Entra a **[vercel.com](https://vercel.com)** → **Sign Up** → **Continue
-   with GitHub** (la cuenta dueña de este repo).
-2. **Add New… → Project** → busca **`uberserviciosapp`** → **Import**.
-3. En *Configure Project* no cambies nada (Vercel detecta Next.js solo) → **Deploy**.
-4. En ~2 minutos tendrás una URL tipo `https://uberserviciosapp.vercel.app`.
+En Vercel, arriba a la izquierda elige tu equipo → **Settings → Billing →
+Upgrade to Pro**.
+
+- Los recordatorios de las citas corren **cada hora** (`vercel.json`). El plan
+  gratis (Hobby) solo permite tareas una vez al día, y **rechaza la
+  publicación entera** si ve una más frecuente.
+- El plan gratis tampoco permite uso comercial.
+- **No pongas los recordatorios una vez al día para ahorrarte el plan.** El
+  aviso de "tu limpieza es en 2 horas" tiene una ventana de ±1 hora: una vez
+  al día, casi nunca llegaría.
+
+### 2. Un solo proyecto
+
+El repositorio está conectado a **dos** proyectos, `uberserviciosapp` y
+`visionhome`, y cada cambio se publica dos veces. Quédate con
+**`uberserviciosapp`** y borra el otro: entra a `visionhome` → **Settings** →
+al final, **Delete Project**.
+
+### 3. La base de datos (Neon, gratis)
+
+1. Proyecto `uberserviciosapp` → pestaña **Storage** → **Create Database** →
+   **Neon** → plan **Free**.
+2. Región: **Washington, D.C. (US East)**, la misma donde corre la app.
+3. Conéctala al proyecto en los tres entornos (Production, Preview,
+   Development). Eso crea solas `DATABASE_URL` y `DATABASE_URL_UNPOOLED`.
+   **No las toques.**
+4. **Las tablas se crean solas** en la siguiente publicación a producción
+   (`scripts/vercel-build.mjs`). En Vercel ya no hace falta `npm run db:push`.
+
+⚠️ Sin base de datos, en Vercel no se guarda nada: la app vive repartida en
+varias copias que aparecen y desaparecen, y lo que guarda en memoria se pierde.
+
+### 4. Las claves (las mismas de Replit)
+
+Proyecto → **Settings → Environment Variables**. Cópialas de Replit →
+**Secrets**, una por una, y marca **Production** y **Preview** en cada una.
+
+| Clave | Para qué |
+|---|---|
+| `AUTH_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Entrar al panel (Paso 3). Si cambias `AUTH_SECRET`, los enlaces del equipo dejan de abrir |
+| `OPENAI_API_KEY` | Que la cámara mire de verdad (Paso 9) |
+| `CRON_SECRET` | **Obligatoria.** Sin ella, los recordatorios y las campañas **no corren** en producción, a propósito: sin clave, cualquiera podría lanzar una campaña a tus clientes. Una cadena aleatoria larga |
+| `NEXT_PUBLIC_SITE_URL` | `https://uberserviciosapp.vercel.app` hasta que tengas dominio |
+| El resto (Stripe, Resend, Twilio, WhatsApp, Meta, `STORAGE_S3_*`, Telegram) | Igual que en Replit, cuando los uses |
+
+- Las que empiezan por `NEXT_PUBLIC_` se graban al publicar: si cambias una,
+  vuelve a publicar.
+- Las claves se pegan **solo** en Vercel. Nunca por chat.
+
+### 5. Publicar
+
+**Deployments** → la de arriba → **⋯ → Redeploy**. En unos 3 minutos la app
+está en `https://uberserviciosapp.vercel.app`. Prueba la portada, la cámara y
+`/admin/login`.
+
+Si sale en rojo, abre esa publicación: el motivo está escrito arriba.
+Mándamelo tal cual.
+
+### Cómo se trabaja desde ahora
+
+- **Cada cambio en `main` se publica solo.** No hay líneas para pegar en una
+  Shell.
+- **Cada rama tiene su dirección de prueba** (*Preview*). Ahí se prueba un
+  cambio antes de pasarlo a main.
+  - Vercel pide iniciar sesión para verla. Ábrela en el teléfono con tu
+    cuenta.
+  - Las pruebas usan la misma base de datos que la app de verdad, pero nunca
+    cambian sus tablas: eso solo lo hace una publicación a producción.
+- **Los enlaces del equipo (informes) mándalos desde la dirección de
+  producción**, no desde una de prueba, que pide iniciar sesión en Vercel.
+
+### El dominio, cuando decidas el nombre
+
+1. Cómpralo en **Cloudflare**: precio de coste y sin recargo al renovar.
+2. En Vercel → **Settings → Domains → Add**. Vercel te dice los registros DNS
+   que hay que poner en Cloudflare. Pónlos en modo **DNS only** (la nube gris).
+3. Cambia `NEXT_PUBLIC_SITE_URL` al dominio nuevo y vuelve a publicar.
 
 ### Qué cambia respecto a esta guía
 
 | En Replit | En Vercel |
 |---|---|
 | **Secrets** | **Settings → Environment Variables** |
-| Volver a publicar (Deploy → *Redeploy*) | **Deployments → Redeploy** |
+| Volver a publicar (Deploy → *Redeploy*) | Solo, con cada cambio en `main` (o **Deployments → Redeploy**) |
 | Deployments → Settings → **Link a domain** | **Settings → Domains → Add** |
-| Paso 11: tareas programadas a mano | **Nada**: `vercel.json` ya las trae. Solo pon `CRON_SECRET`; `CRON_TARGET_URL` no hace falta |
-| Base de datos: Postgres de Replit o Supabase | **Supabase** (Opción B del Paso 2, con el pooler) |
+| Paso 2: base de datos y `npm run db:push` a mano | **Storage → Neon**; las tablas se crean solas al publicar |
+| Paso 11: tareas programadas a mano | **Nada**: `vercel.json` ya las trae. `CRON_SECRET` es obligatoria; `CRON_TARGET_URL` no hace falta |
 
 Lo demás —Stripe, Resend, Twilio, WhatsApp, OpenAI, Telegram— es idéntico:
 mismas claves, mismas direcciones con tu nueva URL delante.

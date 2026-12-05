@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { archiveMode, archiveStats, purgeExpiredFrames, retentionDays } from '@/lib/vision/archive';
+import { cronAuthorized } from '@/lib/cron-auth';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -14,17 +15,11 @@ export const dynamic = 'force-dynamic';
  * Idempotent and safe to run at any time — a policy that depends on a
  * scheduler firing exactly once has already failed. Missing a day means the
  * next run deletes two days' worth, which is the correct behaviour.
+ *
+ * Production without CRON_SECRET refuses to run — see lib/cron-auth.ts.
  */
-function authorized(req: Request): boolean {
-  const secret = process.env.CRON_SECRET;
-  if (!secret) return true; // not configured (dev/preview) → allow
-  const auth = req.headers.get('authorization');
-  const url = new URL(req.url);
-  return auth === `Bearer ${secret}` || url.searchParams.get('key') === secret;
-}
-
 export async function GET(req: Request) {
-  if (!authorized(req)) {
+  if (!cronAuthorized(req)) {
     return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
   }
 
