@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
+import Link from 'next/link';
 import { Upload, Loader2, Sparkles, ArrowRight, AlertTriangle, Clock, Users, ShoppingBag } from 'lucide-react';
 import { extractFrames, readImages, DEFAULT_FRAME_COUNT } from '@/lib/vision/frames';
 import { GuidedCapture, type GuidedResult } from '@/components/capture/GuidedCapture';
@@ -11,7 +12,8 @@ import { CONDITION_LABELS, SOIL_DIMENSIONS, type PropertyAnalysis } from '@/lib/
 import type { VisionQuote } from '@/lib/vision/pricing';
 import { services } from '@/lib/config/services';
 import { cities } from '@/lib/config/cities';
-import { Button } from '@/components/ui/Button';
+import { buttonClass } from '@/components/ui/Button';
+import { noteBookingIntent } from '@/lib/outcomes/intent';
 import { CrewPlanView } from '@/components/vision/CrewPlanView';
 
 type Stage = 'idle' | 'extracting' | 'analyzing' | 'done' | 'error';
@@ -42,12 +44,15 @@ export function VideoQuote() {
   const [frames, setFrames] = useState<string[]>([]);
   const [analysis, setAnalysis] = useState<PropertyAnalysis | null>(null);
   const [quote, setQuote] = useState<VisionQuote | null>(null);
+  /** The stored quote, so a tap on "Book" can be counted against it. */
+  const [analysisId, setAnalysisId] = useState<string | null>(null);
 
   async function handleFiles(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
     setError('');
     setAnalysis(null);
+    setAnalysisId(null);
     setQuote(null);
 
     try {
@@ -83,6 +88,7 @@ export function VideoQuote() {
   ) {
     setError('');
     setAnalysis(null);
+    setAnalysisId(null);
     setQuote(null);
     setFrames(extracted);
     setServiceSlug(service);
@@ -125,6 +131,7 @@ export function VideoQuote() {
 
       setAnalysis(data.analysis);
       setQuote(data.quote);
+      setAnalysisId(typeof data.id === 'string' ? data.id : null);
       setStage('done');
     } catch {
       // A rejected fetch here means the connection itself dropped — the
@@ -381,9 +388,13 @@ export function VideoQuote() {
               </div>
             )}
 
-            <Button href={`/book?service=${serviceSlug}`} className="mt-6 w-full">
+            <Link
+              href={`/book?service=${serviceSlug}`}
+              onClick={() => noteBookingIntent(analysisId)}
+              className={buttonClass('primary', 'md', 'mt-6 w-full')}
+            >
               Book this clean <ArrowRight className="h-4 w-4" />
-            </Button>
+            </Link>
             <p className="mt-3 text-xs text-slate-400">
               Your pro confirms the scope on arrival. If the space differs from the video, we agree any change with you first — never a surprise charge.
             </p>

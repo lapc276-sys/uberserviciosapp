@@ -7,6 +7,7 @@ import { readJson } from '@/lib/http';
 import { services } from '@/lib/config/services';
 import { whatsappLink } from '@/lib/contact';
 import { COPY, type Locale } from '@/lib/i18n';
+import { noteBookingIntent } from '@/lib/outcomes/intent';
 
 /**
  * Two ways to get a price, in the order people actually want them.
@@ -45,7 +46,10 @@ interface Priced {
   quoted?: boolean;
   /** Priced by the stand-in that runs without a vision model. */
   demo?: boolean;
+  /** Camera: the stored quote, so a tap on "Agendar" can be counted against it. */
+  analysisId?: string;
 }
+
 
 const HOME_SERVICES = ['house-cleaning', 'deep-cleaning', 'move-out-cleaning'];
 
@@ -166,6 +170,7 @@ export function QuickQuote({ locale }: { locale: Locale }) {
         // The stand-in that runs without a vision model invents a kitchen
         // from the number of frames. It must never pass for a real look.
         demo: data.analysis?.source === 'heuristic',
+        analysisId: typeof data.id === 'string' ? data.id : undefined,
       });
     } catch {
       setError(t.contactFormError);
@@ -269,6 +274,7 @@ export function QuickQuote({ locale }: { locale: Locale }) {
           {bookLink && (
             <a
               href={bookLink}
+              onClick={() => noteBookingIntent(priced.analysisId)}
               className="inline-flex min-h-[56px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 text-base font-semibold text-white"
             >
               <MessageCircle className="h-5 w-5" /> {t.calcBook}

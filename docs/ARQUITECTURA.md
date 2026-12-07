@@ -278,6 +278,9 @@ pasos que obligan a abrir la puerta.
 | Informe del trabajo: horas, dónde está el esfuerzo, lo que pidió el cliente | `lib/reports/job.ts`, `components/reports/JobReportView.tsx`, `app/informe/[id]/page.tsx` |
 | Informe: el enlace firmado para el equipo | `lib/reports/link.ts` |
 | Informe: lo que dijo el cliente, guardado aparte del modelo y del precio | `lib/reports/brief.ts` |
+| Cotización → resultado: si aceptaron, si duró lo cotizado, si les gustó (las reglas) | `lib/outcomes/quote.ts`, `app/admin/(dash)/resultados/page.tsx` |
+| Cotización → resultado: lo que dijeron el cliente y el dueño, sin borrar nada | `lib/outcomes/events.ts`, `app/api/quote-events/route.ts`, `app/api/admin/quotes/[id]/outcome/route.ts` |
+| Cotización → resultado: la pregunta al cliente y su enlace firmado | `app/opinion/[id]/page.tsx`, `components/reports/FeedbackForm.tsx`, `lib/reports/link.ts` |
 | Codificación de fotogramas | `lib/vision/frames.ts` |
 | Prompt y llamada al VLM | `lib/vision/analyzer.ts` |
 | Constantes de tiempo | `lib/vision/model.ts` |

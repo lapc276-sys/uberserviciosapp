@@ -268,6 +268,10 @@ model VisionAnalysis {
    */
   payload          Json
   contactEmail     String?
+  /// Null: a price a customer was shown. "pilot": the team filming at /pilot
+  /// (before and after passes) — no customer was offered it, so the quote →
+  /// outcome dashboard leaves it out. A screen filter, not a barrier.
+  purpose          String?
   createdAt        DateTime @default(now())
 
   booking   Booking? @relation(fields: [bookingId], references: [id])
@@ -1176,4 +1180,35 @@ model VisionFrameArchive {
 
   @@index([analysisId])
   @@index([expiresAt])
+}
+
+/**
+ * What happened to a camera quote after it was given (owner's request, 7 dec
+ * 2026): did the customer take it, did the job take as long as quoted, was
+ * the customer happy. The second comes from the job timer; this table holds
+ * the other two, which happen in WhatsApp and so have to be told.
+ *
+ * Append-only, like the raw layer (docs/DATOS.md): a correction is a new row,
+ * the dashboard reads the latest of each kind, and the history survives.
+ * Never read by the price.
+ */
+model QuoteEvent {
+  id         String   @id @default(cuid())
+  /**
+   * The VisionAnalysis it is about. Not a foreign key, like
+   * VisionFrameArchive.analysisId: an analysis can go for its own reasons.
+   */
+  analysisId String
+  /**
+   * booking_intent (the customer tapped the button to book under the price)
+   * | accepted | declined | satisfied | unsatisfied. See lib/outcomes/events.ts.
+   */
+  kind       String
+  /** customer | owner */
+  by         String
+  /** What they said, at most 500 characters. */
+  note       String?
+  createdAt  DateTime @default(now())
+
+  @@index([analysisId, createdAt])
 }

@@ -23,6 +23,11 @@ const sizes: Record<Size, string> = {
   lg: 'h-12 px-7 text-base',
 };
 
+/** The button's look, for the rare link that needs its own handler (next/link through Button drops it). */
+export function buttonClass(variant: Variant = 'primary', size: Size = 'md', className?: string): string {
+  return cn(base, variants[variant], sizes[size], className);
+}
+
 interface CommonProps {
   variant?: Variant;
   size?: Size;

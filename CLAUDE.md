@@ -602,6 +602,58 @@ pregunta del dueño: ¿el precio es justo y dónde está el esfuerzo?
   `(marketing)`), para que un tenant pueda usarla algún día. Pide que no la
   indexen y no manda el token en el `Referer`.
 
+### Cotización → resultado: tres preguntas por precio, y quién contestó cada una
+
+Pedido del dueño (7 dic 2026). `/admin/resultados` (`lib/outcomes/quote.ts`)
+pone al lado de cada precio de la cámara: ¿lo aceptaron?, ¿duró lo cotizado?,
+¿le gustó? El cronómetro ya decía si acertaron los minutos. Un precio que nadie
+acepta está mal de una forma que el cronómetro no ve, y uno que cuadró en horas
+con un cliente descontento también.
+
+- **Nada se edita.** Cada toque es una fila de `QuoteEvent`, y corregir es otra
+  fila. Cuenta la última de cada tipo y el historial queda.
+- **Tocar el botón para reservar no es un sí.** Se guarda como
+  `booking_intent` y sale como «Quiso agendar». La reserva se cierra en
+  WhatsApp, donde la app no ve: el sí o el no lo marca el dueño.
+  - Orden: lo que marca el dueño, luego un trabajo cronometrado, luego una
+    reserva no cancelada, luego el toque.
+  - Un "no" del dueño junto a un trabajo que sí se hizo se **enseña**
+    (`despite`), no se resuelve solo: el cliente pudo volver otro día, o el
+    trabajo fue con descuento.
+  - Hoy ninguna reserva de `/book` se enlaza con su cotización
+    (`attachAnalysisToBooking` no lo llama nadie), así que esa prueba todavía
+    no llega.
+- **Cada lado dice solo lo suyo** (`CUSTOMER_KINDS`, `OWNER_KINDS`). El cliente
+  no puede marcarse aceptado, y el dueño no puede fingir un toque.
+- **La duración es de puerta a puerta**, que es lo que se cobra, sumando a cada
+  persona del equipo. Se juzga con la misma banda con que se dio el precio
+  (`quoteSpread`). Un trabajo cerrado tarde usa sus cuartos, y
+  `source: 'test'` no cuenta.
+- **En «¿le gustó?» gana el cliente**: su respuesta, luego una reseña en la app
+  (4★ o más es sí), luego lo que marque el dueño. Que al dueño le pareciera
+  contento no pisa lo que dijo el cliente.
+- **El enlace del cliente** (`/opinion/<id>`) firma con su propia clave
+  (`feedback-link`), dura 60 días y solo contesta por esa cotización.
+  - No abre el informe, que lleva quién vive en la casa.
+  - Las claves por propósito se derivan de modo que los enlaces de informe ya
+    enviados siguen abriendo. Hay test.
+  - Sin enlace válido, 404.
+- **La pregunta existe cuando existe el trabajo.** «¿Le gustó?» y el enlace
+  aparecen al marcar la cotización aceptada. Preguntar por una limpieza que no
+  se hizo es como el cliente descubre que el mensaje es automático. Y se
+  pregunta sin género: «¿Te gustó cómo quedó?», no «¿Quedaste contento?».
+- **Demostración y piloto.** Las cotizaciones del analizador de demostración
+  se ven pero no cuentan en las cifras. Lo que filma el equipo en `/pilot` se
+  guarda con `purpose: 'pilot'` y no sale. `purpose` filtra la pantalla, no es
+  una barrera: quien lo falsifique solo esconde su propia cotización.
+- **Nada de esto llega al precio**, ni de este cliente ni del siguiente. Subir
+  o bajar el precio a quien rechazó o se quejó es cobrar con sus datos
+  (*Algorithmic Pricing Disclosure Act*, arriba). Si algún día la aceptación
+  informa la tarifa de una ciudad, lo decide el dueño, con totales. Un test
+  vigila que nada que cotiza importe `lib/outcomes`.
+- **Con menos de 5 respuestas, la cifra lo dice** (`FEW_SAMPLES`), como en
+  `/admin/timings`.
+
 ### Dos idiomas completos, no veinte a medias
 
 El recorrido habla y entiende **español e inglés** (`lib/capture/lang.ts`,
@@ -1027,6 +1079,14 @@ usa ese login. Comprueba cuatro cosas del informe:
 sintético (eventos `devicemotion` en tiempo real). Comprueba que los pasos del
 cuarto llegan al trabajo, y que "¿qué tan duro fue?" se guarda y sale en el
 resumen.
+
+`outcomes.spec.ts`, con el mismo login, recorre el tablero de resultados:
+- tocar «Book this clean» bajo un precio llega como «Quiso agendar», no como
+  un sí;
+- el enlace del dueño abre la pregunta en un navegador sin sesión, y lo que
+  contesta el cliente pisa lo que marcó el dueño;
+- con un carácter cambiado, o sin token, el enlace es 404;
+- lo que filma el piloto no sale.
 
 Si tocas `lib/capture/scene.ts`, `lib/capture/guide.ts`,
 `components/capture/GuidedCapture.tsx` o `lib/live/`, **ejecútalos**. Un fallo ahí no aparece

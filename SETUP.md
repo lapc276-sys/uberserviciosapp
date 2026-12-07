@@ -163,6 +163,20 @@ Cada cotización hecha con la cámara tiene un informe. Dice cuántas horas llev
 
 ⚠️ **Si cambias `AUTH_SECRET`**, todos los enlaces del equipo dejan de funcionar (y todos tienen que volver a iniciar sesión). Es la manera de anularlos todos de golpe.
 
+### 3c. Cotización → resultado: ¿acertó cada precio?
+
+En **Admin → Resultados** sale cada precio que dio la cámara y lo que pasó después. Arriba, tres cifras; debajo, cada cotización.
+
+- **¿Lo aceptaron?** Si el cliente toca el botón para reservar debajo del precio, sale «Quiso agendar». Eso todavía no es un sí: la reserva se cierra en WhatsApp, donde la app no ve. Cuando el cliente te conteste, toca **¿Aceptó? Sí / No** en esa cotización.
+- **¿Duró lo cotizado?** Se llena solo cuando el equipo cronometra el trabajo con **Cronometrar** (en la misma tarjeta). Se compara de puerta a puerta con las horas cotizadas, con el mismo margen con que se dio el precio.
+- **¿Le gustó?** Al marcar una cotización aceptada aparece **Preguntarle al cliente**: abre WhatsApp con un mensaje y un enlace. El cliente toca *Sí* o *No del todo* y puede escribir una línea. **Su respuesta cuenta antes que la tuya.** El enlace solo sirve para esa cotización, durante **60 días**, y no abre el informe del equipo.
+
+Si te equivocas al marcar, vuelve a tocar: cuenta lo último, y lo anterior queda guardado.
+
+Las cotizaciones de demostración (sin `OPENAI_API_KEY`) salen en la lista pero no cuentan en los porcentajes. Lo que filma el equipo en `/pilot` no sale: no es un precio que viera un cliente.
+
+⚠️ **Después de actualizar, una vez: `npm run db:push`** (Paso 2). Hay una tabla nueva y una columna nueva en las cotizaciones. En Vercel lo hace solo al publicar en producción.
+
 ---
 
 ## Paso 4 — Stripe (cobrar dinero) · Gratis abrir · ~20 min

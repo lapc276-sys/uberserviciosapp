@@ -1,6 +1,7 @@
 import { prisma, isDbConfigured } from './db';
 import type { PropertyAnalysis } from './vision/types';
 import { coerceBrief, type JobBrief } from './reports/brief';
+import type { QuoteRow } from './outcomes/quote';
 
 /**
  * Data-access layer. One API for the app; two backends underneath:
@@ -690,6 +691,8 @@ export interface VisionAnalysisRecord {
   source: string;
   quoteLow: number;
   quoteHigh: number;
+  /** "pilot" for the team's own captures; see prisma `VisionAnalysis.purpose`. */
+  purpose?: string;
   createdAt: string;
 }
 
@@ -707,6 +710,8 @@ export async function saveVisionAnalysis(input: {
    * analysis carries it by accident. Never part of the analysis itself.
    */
   brief?: JobBrief;
+  /** The team filming at /pilot: not a price a customer was offered. */
+  purpose?: 'pilot';
 }): Promise<string> {
   const id = `vis_${Date.now().toString(36)}`;
   const payload = input.brief ? { ...input.analysis, brief: input.brief } : input.analysis;
@@ -722,6 +727,7 @@ export async function saveVisionAnalysis(input: {
     source: input.analysis.source,
     quoteLow: input.quote.low,
     quoteHigh: input.quote.high,
+    ...(input.purpose ? { purpose: input.purpose } : {}),
     createdAt: new Date().toISOString(),
   };
 
@@ -745,7 +751,9 @@ export async function saveVisionAnalysis(input: {
       quoteHigh: input.quote.high,
       payload: payload as any,
       contactEmail: input.contactEmail,
+      purpose: input.purpose,
     },
+    select: { id: true },
   });
   return row.id;
 }
@@ -874,6 +882,77 @@ export async function recordActualMinutes(ref: string, minutes: number): Promise
     return;
   }
   await prisma.booking.update({ where: { ref }, data: { actualMinutes: minutes } });
+}
+
+/**
+ * The latest camera quotes, for the quote → outcome dashboard
+ * (lib/outcomes/quote.ts). Read WITHOUT the analysis payload, which is tens
+ * of kilobytes a row and is not needed to say whether a quote was taken.
+ */
+export async function getQuoteRows(limit = 200): Promise<QuoteRow[]> {
+  if (!isDbConfigured || !prisma) {
+    return memory.visionAnalyses
+      .filter((r) => r.purpose !== 'pilot')
+      .slice(0, limit)
+      .map((r) => ({
+        id: r.id,
+        createdAt: r.createdAt,
+        serviceSlug: r.serviceSlug,
+        city: r.city,
+        predictedMinutes: r.predictedMinutes,
+        confidence: r.confidence,
+        source: r.source,
+        quoteLow: r.quoteLow,
+        quoteHigh: r.quoteHigh,
+        booking: null,
+      }));
+  }
+  const rows = await prisma.visionAnalysis.findMany({
+    // Spelled with the null on purpose: `not: 'pilot'` alone is SQL's `<>`,
+    // which drops every row where purpose is NULL — every customer's quote.
+    where: { OR: [{ purpose: null }, { purpose: { not: 'pilot' } }] },
+    take: limit,
+    orderBy: { createdAt: 'desc' },
+    select: {
+      id: true,
+      createdAt: true,
+      serviceSlug: true,
+      city: true,
+      predictedMinutes: true,
+      confidence: true,
+      source: true,
+      quoteLow: true,
+      quoteHigh: true,
+      booking: { select: { status: true, actualMinutes: true, review: { select: { rating: true, comment: true } } } },
+    },
+  });
+  return rows.map((r) => ({
+    id: r.id,
+    createdAt: r.createdAt.toISOString(),
+    serviceSlug: r.serviceSlug,
+    city: r.city,
+    predictedMinutes: r.predictedMinutes,
+    confidence: r.confidence,
+    source: r.source,
+    quoteLow: r.quoteLow,
+    quoteHigh: r.quoteHigh,
+    booking: r.booking
+      ? {
+          status: r.booking.status,
+          actualMinutes: r.booking.actualMinutes ?? null,
+          rating: r.booking.review?.rating ?? null,
+          comment: r.booking.review?.comment ?? null,
+        }
+      : null,
+  }));
+}
+
+/** Whether a quote with this id exists — cheaply, for the public routes that take one. */
+export async function visionAnalysisExists(id: string): Promise<boolean> {
+  if (!id || id.length > 64) return false;
+  if (!isDbConfigured || !prisma) return memory.visionAnalyses.some((r) => r.id === id);
+  const row = await prisma.visionAnalysis.findUnique({ where: { id }, select: { id: true } }).catch(() => null);
+  return Boolean(row);
 }
 
 export interface CalibrationSummary {

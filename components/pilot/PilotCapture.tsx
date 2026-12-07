@@ -157,6 +157,8 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
           consentTraining,
           serviceSlug,
           city,
+          // Not a price a customer was offered: kept off the quote → outcome dashboard.
+          purpose: 'pilot',
         }),
       });
       const { data, failure } = await readJson<any>(res);

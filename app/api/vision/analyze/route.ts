@@ -38,6 +38,12 @@ const schema = z.object({
   /** What the customer asked the crew to clean with. Shapes the crew plan, never the price. */
   products: z.enum(PRODUCT_PREFERENCES).optional(),
   /**
+   * "pilot": the team filming at /pilot, not a customer being quoted. Kept
+   * with the row so the quote → outcome dashboard leaves it out. Never read
+   * by the analysis or the price.
+   */
+  purpose: z.literal('pilot').optional(),
+  /**
    * Small copies of the frames, for the training archive. Sent separately from
    * `frames` so that what is analysed and what is retained are two decisions,
    * not one — the analyser wants the biggest image that fits, the archive
@@ -167,6 +173,7 @@ export async function POST(req: Request) {
       quote,
       contactEmail: contact?.email,
       brief: coerceBrief(parsed.data.brief),
+      purpose: parsed.data.purpose,
     });
   } catch (err) {
     console.error('[vision] could not store the analysis; returning the quote anyway', err);
