@@ -281,6 +281,7 @@ pasos que obligan a abrir la puerta.
 | Cotización → resultado: si aceptaron, si duró lo cotizado, si les gustó (las reglas) | `lib/outcomes/quote.ts`, `app/admin/(dash)/resultados/page.tsx` |
 | Cotización → resultado: lo que dijeron el cliente y el dueño, sin borrar nada | `lib/outcomes/events.ts`, `app/api/quote-events/route.ts`, `app/api/admin/quotes/[id]/outcome/route.ts` |
 | Cotización → resultado: la pregunta al cliente y su enlace firmado | `app/opinion/[id]/page.tsx`, `components/reports/FeedbackForm.tsx`, `lib/reports/link.ts` |
+| Conteo de la nevera abierta: se guarda, no se cobra | `lib/vision/fridge.ts` |
 | Codificación de fotogramas | `lib/vision/frames.ts` |
 | Prompt y llamada al VLM | `lib/vision/analyzer.ts` |
 | Constantes de tiempo | `lib/vision/model.ts` |

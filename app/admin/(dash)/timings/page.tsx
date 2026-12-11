@@ -3,7 +3,9 @@ import { buildMetadata } from '@/lib/seo';
 import { listSessions, listWorkers, overheadSummary, roomTimings } from '@/lib/activity/store';
 import { companyPace, countsAsData, observationsFrom, paceTable, type PaceEstimate } from '@/lib/workers/pace';
 import { ROOM_BASE_MINUTES } from '@/lib/vision/model';
-import { ROOM_LABELS, type RoomType } from '@/lib/vision/types';
+import { ROOM_LABELS, type FridgeContents, type RoomType } from '@/lib/vision/types';
+import { fridgeCounts, fridgeTotal } from '@/lib/vision/fridge';
+import { getVisionAnalysis } from '@/lib/data';
 
 export const metadata: Metadata = buildMetadata({
   title: 'Timings | Klaudy Admin',
@@ -44,6 +46,18 @@ export default async function TimingsPage() {
   const people = paceTable(all, workers);
   const { rooms: learnable } = observationsFrom(all, workers);
   const team = companyPace(learnable);
+  const recent = all.slice(0, 12);
+
+  // What the model counted inside the fridge, shown beside the time the fridge
+  // took: the comparison that decides whether the count ever reaches a price
+  // (lib/vision/fridge.ts). Read here, on the server, from the stored quote.
+  const fridges = new Map<string, FridgeContents[]>();
+  await Promise.all(
+    [...new Set(recent.flatMap((s) => (s.analysisId ? [s.analysisId] : [])))].map(async (id) => {
+      const counted = fridgeCounts((await getVisionAnalysis(id))?.analysis.observations);
+      if (counted.length) fridges.set(id, counted);
+    }),
+  );
 
   return (
     <section className="p-6">
@@ -216,7 +230,7 @@ export default async function TimingsPage() {
 
           <h2 className="mt-8 text-sm font-semibold">Recent jobs</h2>
           <div className="mt-3 space-y-3">
-            {all.slice(0, 12).map((s) => (
+            {recent.map((s) => (
               <div key={s.id} className="rounded-2xl border bg-white p-4 dark:bg-white/[0.03]">
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="font-medium">
@@ -250,6 +264,20 @@ export default async function TimingsPage() {
                     ]
                       .filter(Boolean)
                       .join(' · ')}
+                  </p>
+                )}
+                {s.analysisId && fridges.has(s.analysisId) && (
+                  <p className="mt-1 text-xs text-slate-500" data-testid="job-fridge">
+                    {fridges
+                      .get(s.analysisId)!
+                      .map(
+                        (f) =>
+                          `Fridge, as the AI counted it: ${fridgeTotal(f)} items (shelves ${f.shelves.join(' · ')}${
+                            f.door !== undefined ? `, door ${f.door}` : ''
+                          })`,
+                      )
+                      .join('; ')}{' '}
+                    · not priced yet
                   </p>
                 )}
                 <div className="mt-2 flex flex-wrap gap-1.5">

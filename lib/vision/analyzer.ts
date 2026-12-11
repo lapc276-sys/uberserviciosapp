@@ -14,6 +14,7 @@ import { OBJECT_TIME_COST } from './model';
 import { MATERIALS, knownMaterials } from './materials';
 import { coerceTidying } from './tidying';
 import { damagePromptSection, knownDamage } from './damage';
+import { coerceFridge, fridgePromptSection } from './fridge';
 import { ESTIMATE_VERSION, buildCommit, engineVersion, frameStats, noteServedModel, shortHash } from './provenance';
 
 /**
@@ -75,6 +76,8 @@ Count what has to be put away before the room can be cleaned. These are counts o
 - elsewhere: of those, how many plainly belong in a different room — a sock in the kitchen, a toothbrush by the kitchen sink, a frying pan in the bedroom. Never more than toClear.
 - dishes: dishes, cups, pots, pans and utensils waiting to be washed, in or beside the sink or anywhere else. Count roughly; a full sink is somewhere around 20 to 40.
 If you cannot see the floor or the surfaces well, count only what you can see and lower the room's confidence.
+
+${fridgePromptSection()}
 
 ${damagePromptSection()}
 
@@ -181,6 +184,8 @@ export function coerceObservations(parsed: any): {
       const damage = knownDamage(r?.damage);
       return damage.length ? damage : undefined;
     })(),
+    // Kept with the observations and read by nothing that prices — see fridge.ts.
+    fridge: coerceFridge(r?.fridge),
     soil: coerceSoil(r?.soil),
     notes: typeof r?.notes === 'string' ? r.notes.slice(0, 280) : undefined,
   }));

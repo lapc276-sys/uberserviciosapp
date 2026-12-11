@@ -210,6 +210,33 @@ Tres reglas que parecen detalles y no lo son:
   existiendo para la etiqueta de estado. Un cuarto **sin** conteo se cobra
   exactamente como antes.
 
+### La nevera se cuenta, y todavía no se cobra
+
+Pedido del dueño (11 dic 2026), después de ver un tutorial que cuenta núcleos
+de células con visión por computadora. Hoy la nevera a fondo vale 12 minutos
+fijos en `model.ts`, sin medir, esté llena o vacía.
+
+- **Cuando una foto muestra la nevera abierta** (el paso «Dentro de la
+  nevera»), el modelo cuenta lo que hay en cada estante, de arriba abajo, y en
+  la puerta (`lib/vision/fridge.ts`). Una nevera cerrada no se cuenta: como el
+  armario, la información no está en la imagen.
+- **La regla de qué es "una cosa" está escrita una sola vez**, en
+  `fridge.ts`: lo que hay que sacar a mano para limpiar el estante. Un paquete
+  cerrado cuenta como uno, y los cajones y el congelador quedan fuera. Quien
+  cuente a mano usa la misma regla (`docs/ANOTACION.md`). Si no, la
+  comparación mide las dos reglas y no al modelo.
+- **Se guarda en `observations` y en ningún otro sitio.** No llega a los
+  minutos, ni al precio, ni al navegador. Sale en `/admin/timings` al lado del
+  tiempo que tardó la nevera, que es justo la comparación pendiente. Un test
+  vigila qué archivos lo leen.
+- **Entra al precio solo cuando haya trabajos cronometrados** que muestren que
+  el conteo explica los minutos. Entonces seguirá el patrón de ordenar: el
+  modelo cuenta y el código multiplica.
+- **Sin umbrales ni watershed.** Funcionan en un portaobjetos: manchas
+  parecidas, fondo liso y luz controlada. Una casa es frascos tapados por
+  cartones, de noche. Si el modelo cuenta mal, lo siguiente es un detector como
+  segunda opinión, conectado detrás de `VisionAnalyzer`.
+
 ### El plan del limpiador ordena el trabajo y no toca el precio
 
 `lib/vision/plan.ts` saca de cada análisis el orden del día: primero se rocía

@@ -115,6 +115,22 @@ Lo que no está en la lista (el **piso**, las paredes) también se anota. El
 sistema no lo cronometra como objeto, porque va dentro del tiempo base del
 cuarto, y el informe lo dirá en vez de esconderlo.
 
+### La nevera: cuántas cosas había dentro
+
+En la fila de la nevera, escribe en `notas` cuántas cosas había **antes de
+empezar**, así: `estantes 4/6/3, puerta 5`. Se compara con lo que contó la
+IA en la foto de la nevera abierta (sale en `/admin/timings`), así que se
+cuenta con la misma regla que ella:
+
+- Una cosa es lo que hay que sacar a mano para limpiar el estante: una
+  botella, un frasco, un cartón, una lata, una caja, una bolsa, un recipiente
+  o un alimento suelto. Un paquete cerrado cuenta como uno.
+- Los estantes van de arriba abajo, un número por estante, y 0 si está vacío.
+- Los cajones y el congelador no se cuentan.
+- `puerta` es todo lo que hay en los estantes de la puerta, junto.
+
+También vale contarlo en persona mientras se vacía la nevera.
+
 ---
 
 ## Reglas para que dos personas se puedan comparar

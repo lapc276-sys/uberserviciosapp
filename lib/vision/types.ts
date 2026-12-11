@@ -263,8 +263,24 @@ export interface RawRoomObservation {
   tidying?: TidyingCounts;
   /** Absent from analyzers that do not look for it. */
   damage?: DetectedDamage[];
+  /**
+   * What the model counted inside an open fridge. Observation only: the
+   * estimator never reads it, so it reaches no minute and no price until
+   * measured jobs show that it explains the time (lib/vision/fridge.ts).
+   * Absent when no frame showed a fridge open.
+   */
+  fridge?: FridgeContents;
   soil: SoilScores;
   notes?: string;
+}
+
+/** Items inside an open fridge, counted from a photo. See lib/vision/fridge.ts. */
+export interface FridgeContents {
+  /** Items on each shelf of the main compartment, top to bottom. Drawers and the freezer are left out. */
+  shelves: number[];
+  /** Items on all the door shelves together. Absent when the inside of the door was not in view. */
+  door?: number;
+  confidence: number;
 }
 
 export interface AnalyzerInput {
