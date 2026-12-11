@@ -53,11 +53,11 @@ async function walk(page: Page, seconds: number, hz = 2) {
   );
 }
 
-test('hands-free counts the steps of a room, and "¿qué tan duro fue?" reaches the job', async ({ page }) => {
-  test.setTimeout(120_000);
-  const login = adminLogin();
-  test.skip(!login, 'needs ADMIN_EMAIL and ADMIN_PASSWORD');
-
+/**
+ * A recognizer fed by __say(), a fresh quote, and its job opened hands-free
+ * with the kitchen running.
+ */
+async function startInKitchen(page: Page, login: { email: string; password: string }) {
   await page.addInitScript(() => {
     const w = window as unknown as Record<string, unknown>;
     const live: { started?: boolean; onresult?: (e: unknown) => void }[] = [];
@@ -106,7 +106,7 @@ test('hands-free counts the steps of a room, and "¿qué tan duro fue?" reaches 
     ).json();
     await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) });
     return quote.id as string;
-  }, login!);
+  }, login);
 
   await page.goto(`/pilot/tiempo?analysis=${analysisId}`, { waitUntil: 'networkidle' });
   const other = page.getByRole('button', { name: /Cerrar ese y empezar este/ });
@@ -122,6 +122,14 @@ test('hands-free counts the steps of a room, and "¿qué tan duro fue?" reaches 
   await expect(page.getByText(/Grabando/)).toBeVisible({ timeout: 20_000 });
   await say(page, 'cocina');
   await expect(page.getByTestId('heard')).toContainText('Cocina');
+}
+
+test('hands-free counts the steps of a room, and "¿qué tan duro fue?" reaches the job', async ({ page }) => {
+  test.setTimeout(120_000);
+  const login = adminLogin();
+  test.skip(!login, 'needs ADMIN_EMAIL and ADMIN_PASSWORD');
+
+  await startInKitchen(page, login!);
 
   // Eight seconds of walking at two steps a second: about 16 steps.
   await walk(page, 8);
@@ -143,4 +151,38 @@ test('hands-free counts the steps of a room, and "¿qué tan duro fue?" reaches 
   expect(steps, counted).toBeLessThanOrEqual(18);
   // The kitchen kept its own count.
   await expect(page.getByText(/\d+ pasos/).first()).toBeVisible();
+});
+
+test('two commands spoken back to back do not count the same steps twice', async ({ page }) => {
+  test.setTimeout(120_000);
+  const login = adminLogin();
+  test.skip(!login, 'needs ADMIN_EMAIL and ADMIN_PASSWORD');
+
+  await startInKitchen(page, login!);
+  await walk(page, 6);
+
+  // Slow signal: every save takes a second and a half, so the second command
+  // is spoken while the first is still on its way. Both used to count their
+  // steps from the same starting point, and the kitchen and the oven each
+  // claimed the same walk.
+  await page.route('**/api/activity**', async (route) => {
+    if (route.request().method() === 'POST') await new Promise((r) => setTimeout(r, 1500));
+    await route.continue();
+  });
+  await say(page, 'horno');
+  await say(page, 'termino');
+
+  await page.getByRole('button', { name: 'Me voy' }).click({ timeout: 20_000 });
+  await page.getByRole('button', { name: 'No, todo bien' }).click({ timeout: 20_000 });
+  await expect(page.getByText('Trabajo guardado')).toBeVisible({ timeout: 60_000 });
+
+  const total = Number(
+    (await page.getByTestId('effort-summary').innerText()).match(/Pasos · inclinaciones\s*([\d,.]+)/)?.[1]?.replace(/[,.]/g, ''),
+  );
+  const rooms = page.getByText('Por cuarto').locator('xpath=..');
+  await expect(rooms.getByRole('listitem')).toHaveCount(2);
+  const perRoom = [...(await rooms.innerText()).matchAll(/([\d,.]+) pasos/g)].map((m) => Number(m[1].replace(/[,.]/g, '')));
+  expect(total).toBeGreaterThanOrEqual(8);
+  expect(perRoom.length, await rooms.innerText()).toBeGreaterThanOrEqual(1);
+  expect(perRoom.reduce((a, b) => a + b, 0), `${perRoom.join(' + ')} of ${total}`).toBeLessThanOrEqual(total);
 });

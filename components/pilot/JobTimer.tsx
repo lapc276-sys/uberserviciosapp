@@ -171,7 +171,7 @@ export function JobTimer({ analysisId }: { analysisId?: string }) {
     return () => clearInterval(t);
   }, []);
 
-  const send = useCallback(
+  const sendNow = useCallback(
     async (request: Record<string, unknown> | null) => {
       setBusy(true);
       setError('');
@@ -201,6 +201,9 @@ export function JobTimer({ analysisId }: { analysisId?: string }) {
         // Only once the server has it: a failed request leaves the room open,
         // and the retry carries the same steps plus whatever came after.
         if (snapshot) counted.current = snapshot;
+        // Now, not after the next render: the request queued behind this one
+        // must see the room this one opened or closed.
+        openRef.current = data.openSegment ?? null;
         if (body && !data.session) {
           meterRef.current?.stop();
           meterRef.current = null;
@@ -218,6 +221,20 @@ export function JobTimer({ analysisId }: { analysisId?: string }) {
       }
     },
     [analysisId],
+  );
+
+  // One request at a time. The buttons wait for each other (`busy`), but a
+  // spoken command does not: two in flight would both count their steps from
+  // the same baseline, and the kitchen and the oven would each claim them.
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const enqueue = useCallback((task: () => Promise<void>) => {
+    const next = queue.current.then(task, task);
+    queue.current = next.catch(() => {});
+    return next;
+  }, []);
+  const send = useCallback(
+    (request: Record<string, unknown> | null) => enqueue(() => sendNow(request)),
+    [enqueue, sendNow],
   );
 
   useEffect(() => {
@@ -530,16 +547,20 @@ export function JobTimer({ analysisId }: { analysisId?: string }) {
 
   // What the voice asked for, as the buttons would have done it.
   const onVoice = (action: JobVoiceAction) => {
-    if (action.kind === 'room') {
-      // Saying the room she is already in must not split it in two.
-      if (open?.roomKey === action.roomKey && (open?.taskKey ?? undefined) === action.taskKey) return;
-      void send({ action: 'room', roomKey: action.roomKey, ...(action.taskKey ? { taskKey: action.taskKey } : {}) });
-    } else if (action.kind === 'pause') {
-      if (open) void send({ action: 'pause' });
-    } else if (action.kind === 'leave') {
-      if (open) void send({ action: 'pause' });
-      setLeaving(true);
-    }
+    // Decided when its turn comes, against the room the server last
+    // confirmed: a command spoken while the previous one is still on its way
+    // must see what that one did.
+    void enqueue(async () => {
+      const current = openRef.current;
+      if (action.kind === 'room') {
+        // Saying the room already running must not split it in two.
+        if (current?.roomKey === action.roomKey && (current?.taskKey ?? undefined) === action.taskKey) return;
+        await sendNow({ action: 'room', roomKey: action.roomKey, ...(action.taskKey ? { taskKey: action.taskKey } : {}) });
+      } else if (current) {
+        await sendNow({ action: 'pause' });
+      }
+    });
+    if (action.kind === 'leave') setLeaving(true);
   };
 
   // Rendered above both the working view and the leaving question, so the

@@ -259,8 +259,10 @@ export default async function TimingsPage() {
                 {(s.effort !== undefined || s.steps !== undefined) && (
                   <p className="mt-1 text-xs text-slate-500" data-testid="job-effort">
                     {[
-                      s.effort !== undefined ? `Effort ${s.effort}/10` : null,
-                      s.steps !== undefined ? `${s.steps.toLocaleString()} steps · ${(s.bends ?? 0).toLocaleString()} bends door to door` : null,
+                      s.effort !== undefined ? `Esfuerzo ${s.effort}/10` : null,
+                      s.steps !== undefined
+                        ? `${s.steps.toLocaleString('es-US')} pasos · ${(s.bends ?? 0).toLocaleString('es-US')} inclinaciones de puerta a puerta`
+                        : null,
                     ]
                       .filter(Boolean)
                       .join(' · ')}
@@ -272,12 +274,12 @@ export default async function TimingsPage() {
                       .get(s.analysisId)!
                       .map(
                         (f) =>
-                          `Fridge, as the AI counted it: ${fridgeTotal(f)} items (shelves ${f.shelves.join(' · ')}${
-                            f.door !== undefined ? `, door ${f.door}` : ''
+                          `Nevera, según la IA: ${fridgeTotal(f)} cosas (estantes ${f.shelves.join(' · ')}${
+                            f.door !== undefined ? `, puerta ${f.door}` : ''
                           })`,
                       )
                       .join('; ')}{' '}
-                    · not priced yet
+                    · todavía no se cobra
                   </p>
                 )}
                 <div className="mt-2 flex flex-wrap gap-1.5">
@@ -290,7 +292,7 @@ export default async function TimingsPage() {
                       {seg.taskKey ? seg.task : (ROOM_LABELS[seg.roomType as RoomType] ?? seg.roomType)}{' '}
                       <span className="tabular-nums text-slate-500">
                         {typeof seg.minutes === 'number' ? `${seg.minutes}m` : 'running'}
-                        {typeof seg.steps === 'number' && ` · ${seg.steps} steps · ${seg.bends ?? 0} bends`}
+                        {typeof seg.steps === 'number' && ` · ${seg.steps} pasos · ${seg.bends ?? 0} inclinaciones`}
                       </span>
                     </span>
                   ))}

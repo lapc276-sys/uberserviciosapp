@@ -175,6 +175,54 @@ test('duration: a crew adds up, a missing timer is scaled, a late close uses its
   assert.equal(fromBooking.duration.status, 'within');
 });
 
+/** A finished job starting `days` after the first one, `minute` minutes into that day (UTC). */
+function visit(door: number, rooms: number, days: number, over: Partial<Session> = {}, minute = 14 * 60): Session {
+  const start = Date.UTC(2026, 11, 3 + days, 0, minute);
+  return job(door, rooms, {
+    startedAt: new Date(start).toISOString(),
+    endedAt: new Date(start + door * 60_000).toISOString(),
+    ...over,
+  });
+}
+
+test('a quote timed on two visits is judged by the latest one, never by their sum', async () => {
+  const { buildOutcome } = await load();
+  // A weekly customer, timed two Mondays running against the same quote.
+  const d = buildOutcome(quote(), [visit(120, 100, 0), visit(150, 120, 7)], []).duration;
+  assert.equal(d.measuredMinutes, 150, 'the latest visit, not 270');
+  assert.equal(d.visits, 2);
+  assert.equal(d.status, 'longer');
+
+  // One visit timed by two people, the second arriving half an hour after the
+  // first left: still one visit, and the crew adds up.
+  const crew = buildOutcome(
+    quote(),
+    [visit(60, 50, 0, { crewSize: 2 }), visit(60, 50, 0, { crewSize: 2, loggedBy: 'luis' }, 15 * 60 + 30)],
+    [],
+  ).duration;
+  assert.equal(crew.measuredMinutes, 120);
+  assert.equal(crew.visits, undefined, 'one visit is not worth saying');
+
+  // Two hours after the first left: another visit, judged alone.
+  const apart = buildOutcome(quote(), [visit(60, 50, 0), visit(90, 70, 0, {}, 17 * 60)], []).duration;
+  assert.equal(apart.measuredMinutes, 90);
+  assert.equal(apart.visits, 2);
+});
+
+test('a late close next to a door-to-door is scaled by its overhead, not mixed in as a stopwatch', async () => {
+  const { buildOutcome } = await load();
+  // A tapped «Me voy»: 200 door to door over 160 of rooms (overhead ×1.25).
+  // B was closed late with 140 of rooms: about 175 door to door.
+  const d = buildOutcome(
+    quote({ predictedMinutes: 400 }),
+    [visit(200, 160, 0, { crewSize: 2 }), visit(140, 140, 0, { crewSize: 2, loggedBy: 'luis', closedLate: true })],
+    [],
+  ).duration;
+  assert.equal(d.measuredMinutes, 375);
+  assert.equal(d.basis, 'door');
+  assert.equal(d.status, 'within', 'not «duró menos» because one person forgot to tap «Me voy»');
+});
+
 // ── Were they happy? ─────────────────────────────────────────────────────────
 
 test('satisfaction: the customer\'s own answer beats a review, and a review beats the owner', async () => {

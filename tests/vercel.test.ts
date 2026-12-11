@@ -96,11 +96,42 @@ test('Vercel builds through the script that keeps the tables in step, and never 
   assert.ok(vercel.crons.some((c: { path: string; schedule: string }) => c.path === '/api/cron/reminders' && c.schedule === '0 * * * *'));
 
   const script = readFileSync('scripts/vercel-build.mjs', 'utf8');
-  assert.match(script, /VERCEL_ENV === 'production'/, 'previews share the database and must not change it');
-  assert.match(script, /DATABASE_URL_UNPOOLED/, 'a schema change goes through the direct address');
-  assert.match(script, /'db', 'push'/);
   // In code, not in the comment that explains why it is absent.
   const code = script.replace(/\/\*[\s\S]*?\*\//g, '');
   assert.doesNotMatch(code, /accept-data-loss/, 'losing data is a decision for a person, not for a deploy');
-  assert.match(code, /\.bin\/next', \['build'\]/, 'and then the app is built, always');
+});
+
+test('the build generates the client, changes tables only in production, and only through a direct address', async () => {
+  const { buildPlan, isTransactionPooler } = await import('../scripts/vercel-build.mjs');
+  const NEON_POOLED = 'postgresql://u:p@ep-cool-123-pooler.us-east-2.aws.neon.tech/db?sslmode=require';
+  const NEON_DIRECT = 'postgresql://u:p@ep-cool-123.us-east-2.aws.neon.tech/db?sslmode=require';
+  const SUPABASE_TRANSACTION = 'postgresql://u:p@aws-0-us-east-1.pooler.supabase.com:6543/postgres';
+  const SUPABASE_SESSION = 'postgresql://u:p@aws-0-us-east-1.pooler.supabase.com:5432/postgres';
+  const commands = (plan: { steps: { command: string; args: string[]; env?: Record<string, string> }[] }) =>
+    plan.steps.map((s) => `${s.command.split('/').pop()} ${s.args.join(' ')}`);
+
+  // Neon's integration: the app gets the pooler, the schema the direct address.
+  const neon = buildPlan({ VERCEL_ENV: 'production', DATABASE_URL: NEON_POOLED, DATABASE_URL_UNPOOLED: NEON_DIRECT });
+  assert.deepEqual(commands(neon), ['prisma generate', 'prisma db push --skip-generate', 'next build']);
+  assert.equal(neon.steps[1].env?.DATABASE_URL, NEON_DIRECT);
+  assert.equal(neon.error, undefined);
+
+  // Previews share the database and must never change it — but still get a fresh client.
+  assert.deepEqual(commands(buildPlan({ VERCEL_ENV: 'preview', DATABASE_URL: NEON_POOLED, DATABASE_URL_UNPOOLED: NEON_DIRECT })), [
+    'prisma generate',
+    'next build',
+  ]);
+  assert.deepEqual(commands(buildPlan({ VERCEL_ENV: 'production' })), ['prisma generate', 'next build'], 'no database: memory');
+
+  // Only a pooled address: stop and say which variable is missing, rather
+  // than fail on every push with an error about prepared statements.
+  for (const pooled of [NEON_POOLED, SUPABASE_TRANSACTION]) {
+    const plan = buildPlan({ VERCEL_ENV: 'production', DATABASE_URL: pooled });
+    assert.deepEqual(plan.steps, []);
+    assert.match(plan.error ?? '', /DATABASE_URL_UNPOOLED/);
+  }
+  // Supabase's session port can change a schema, and so can a plain address.
+  assert.equal(isTransactionPooler(SUPABASE_SESSION), false);
+  assert.equal(buildPlan({ VERCEL_ENV: 'production', DATABASE_URL: SUPABASE_SESSION }).error, undefined);
+  assert.equal(isTransactionPooler('not a url'), false);
 });

@@ -654,8 +654,15 @@ con un cliente descontento también.
   no puede marcarse aceptado, y el dueño no puede fingir un toque.
 - **La duración es de puerta a puerta**, que es lo que se cobra, sumando a cada
   persona del equipo. Se juzga con la misma banda con que se dio el precio
-  (`quoteSpread`). Un trabajo cerrado tarde usa sus cuartos, y
-  `source: 'test'` no cuenta.
+  (`quoteSpread`), y el filtro de datos es el de siempre, `countsAsData()`.
+  - **Se juzga la última visita, no la suma.** Un cliente semanal se
+    cronometra cada lunes con la misma cotización; sumar esas visitas como
+    si fueran un equipo diría que una cotización perfecta duró el doble.
+    Sesiones a menos de una hora entre sí son la misma visita
+    (`VISIT_GAP_MS`, hipótesis).
+  - **Un cerrado tarde junto a quien sí tocó *Me voy*** se escala con el
+    sobrecoste de los demás, para no mezclar puerta a puerta con
+    cronómetro. Solo, usa sus cuartos y lo dice (`basis: 'rooms'`).
 - **En «¿le gustó?» gana el cliente**: su respuesta, luego una reseña en la app
   (4★ o más es sí), luego lo que marque el dueño. Que al dueño le pareciera
   contento no pisa lo que dijo el cliente.
@@ -680,6 +687,9 @@ con un cliente descontento también.
   vigila que nada que cotiza importe `lib/outcomes`.
 - **Con menos de 5 respuestas, la cifra lo dice** (`FEW_SAMPLES`), como en
   `/admin/timings`.
+- **Marcar es de quien gestiona reservas** (`bookings:manage`), el mismo
+  permiso que comprueba la ruta. Los demás ven el tablero en solo lectura,
+  en vez de botones que fallan.
 
 ### Dos idiomas completos, no veinte a medias
 
@@ -760,6 +770,13 @@ Los pasos están en `SETUP.md` → *Publicar en Vercel*.
     propia. Una rama sin fusionar no puede cambiar las tablas de la app viva.
   - **Nunca `--accept-data-loss`**: un cambio que borraría datos tumba el
     build, y sigue publicada la versión anterior.
+  - **El cliente de Prisma se genera en cada build**, además de en
+    `postinstall`. Vercel restaura `node_modules` de su caché, y un cliente
+    viejo no conoce las tablas que trae esa misma publicación.
+  - **Con solo la dirección del pooler, el build se para** y dice que falta
+    `DATABASE_URL_UNPOOLED`. Un pooler en modo transacción (el de Neon, o
+    Supabase en el puerto 6543) no puede cambiar tablas, y sin este aviso
+    fallaba cada publicación con un error de *prepared statements*.
 - **`DATABASE_URL` es la dirección con pooler**, y la gestiona la integración
   de Neon. `lib/db-url.ts` le añade `pgbouncer=true`, que Prisma necesita
   detrás de PgBouncer. En `SETUP.md` está la misma regla puesta a mano para
@@ -849,6 +866,11 @@ deporte, con carga externa y carga interna (`docs/APRENDIZAJE.md` §5c).
     la espalda recta, y el teléfono en la cabeza confunde mirar abajo con
     inclinarse. `MOTION_VERSION` va con cada conteo, y los sensores crudos se
     guardan para recontar.
+- **Las peticiones del cronómetro van de una en una.** Los botones se
+  esperan entre sí (`busy`), pero una orden dicha no: dos en camino contaban
+  sus pasos desde el mismo punto, y la cocina y el horno se quedaban cada uno
+  con la misma caminata. Ahora van en cola, y cada orden de voz se decide al
+  llegar su turno, con el cuarto que el servidor acaba de confirmar.
 - **"¿Qué tan duro fue hoy?", 1–10, en *Me voy*.** Es opcional, como "¿cómo
   llegas?", y vale para cualquier modo. Es la mitad interna. La pantalla dice
   que no cambia ningún precio.
@@ -1037,6 +1059,12 @@ eso esta prueba va primero.
 
 ## Verificar cambios
 
+**Antes de pasar algo a `main`, lo revisa otro agente** (decisión del dueño,
+11 dic 2026): `/code-review` sobre la rama contra `main`. Cada hallazgo se
+comprueba en el código antes de arreglarlo, porque el revisor propone y no
+verifica. La primera revisión encontró nueve, todos reales, entre ellos
+visitas sumadas como si fueran un equipo y pasos contados dos veces.
+
 ```bash
 npx tsc --noEmit
 npm run build
@@ -1104,8 +1132,9 @@ usa ese login. Comprueba cuatro cosas del informe:
 
 `effort.spec.ts`, con el mismo login, hace manos libres con un caminar
 sintético (eventos `devicemotion` en tiempo real). Comprueba que los pasos del
-cuarto llegan al trabajo, y que "¿qué tan duro fue?" se guarda y sale en el
-resumen.
+cuarto llegan al trabajo, que "¿qué tan duro fue?" se guarda y sale en el
+resumen, y que dos órdenes dichas seguidas con mala señal no cuentan los
+mismos pasos dos veces.
 
 `outcomes.spec.ts`, con el mismo login, recorre el tablero de resultados:
 - tocar «Book this clean» bajo un precio llega como «Quiso agendar», no como

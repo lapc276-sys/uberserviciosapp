@@ -1,5 +1,6 @@
 import { quoteSpread } from '../vision/pricing';
 import { sessionSpan, type Session } from '../activity/store';
+import { countsAsData } from '../workers/pace';
 import type { QuoteEventRecord } from './events';
 
 /**
@@ -55,6 +56,8 @@ export interface QuoteOutcome {
     /** The same band the price was quoted with, as a share. */
     band: number;
     basis?: 'door' | 'rooms' | 'booking';
+    /** How many separate visits were timed against this quote; the latest is the one judged. */
+    visits?: number;
   };
   satisfied: { status: SatisfiedStatus; from?: 'customer' | 'owner' | 'review'; note?: string; rating?: number };
 }
@@ -85,34 +88,69 @@ function latest(events: QuoteEventRecord[], kinds: string[], by?: string): Quote
 }
 
 /**
- * Labour minutes a job really took, comparable with the quote's: door to door
- * (the quote's minutes are billed time, travel inside the home and packing up
- * included), each person's share added up. A job closed late has no honest
- * door-to-door, so its rooms stand in. When fewer people timed the job than
- * worked it, the ones who did are taken as the rest's measure.
+ * Sessions closer than this belong to the same visit: a crew member who
+ * arrives soon after another leaves is still that job. A HYPOTHESIS, like
+ * every cut in this engine.
  */
-function measured(sessions: Session[]): { minutes: number; basis: 'door' | 'rooms' } | null {
-  const ended = sessions.filter((s) => s.endedAt);
-  if (ended.length === 0) return null;
-  let minutes = 0;
-  let doors = 0;
+export const VISIT_GAP_MS = 60 * 60 * 1000;
+
+/**
+ * Finished sessions grouped into visits, oldest first. A weekly customer's
+ * quote can be timed every Monday; adding those up as if they were one crew
+ * would call a perfect quote twice as long.
+ */
+function visits(sessions: Session[]): Session[][] {
+  const ended = sessions
+    .filter((s) => s.endedAt)
+    .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+  const groups: Session[][] = [];
+  let groupEnd = -Infinity;
   for (const s of ended) {
-    if (s.closedLate) {
-      minutes += sessionSpan(s).taskMinutes;
+    const start = Date.parse(s.startedAt);
+    const end = Date.parse(s.endedAt!);
+    if (groups.length > 0 && start <= groupEnd + VISIT_GAP_MS) {
+      groups[groups.length - 1].push(s);
+      groupEnd = Math.max(groupEnd, end);
     } else {
-      minutes += sessionSpan(s).doorToDoorMinutes ?? 0;
-      doors += 1;
+      groups.push([s]);
+      groupEnd = end;
     }
   }
-  const crew = Math.max(1, ...ended.map((s) => s.crewSize || 1));
-  if (ended.length < crew) minutes = (minutes * crew) / ended.length;
+  return groups;
+}
+
+/**
+ * Labour minutes one visit really took, comparable with the quote's: door to
+ * door (the quote's minutes are billed time, travel inside the home and
+ * packing up included), each person's share added up.
+ *
+ * A session closed late has no honest door-to-door. Next to people who did
+ * tap "Me voy", its rooms are scaled by their overhead, so the visit is not
+ * half door-to-door and half stopwatch. With nobody to scale by, the rooms
+ * stand alone and the basis says so. When fewer people timed the job than
+ * worked it, the ones who did are taken as the rest's measure.
+ */
+function measureVisit(visit: Session[]): { minutes: number; basis: 'door' | 'rooms' } | null {
+  const complete = visit.filter((s) => !s.closedLate);
+  const door = complete.reduce((sum, s) => sum + (sessionSpan(s).doorToDoorMinutes ?? 0), 0);
+  const task = complete.reduce((sum, s) => sum + sessionSpan(s).taskMinutes, 0);
+  const overhead = complete.length > 0 && task > 0 ? door / task : null;
+  let minutes = complete.length > 0 ? door : 0;
+  for (const s of visit) {
+    if (!s.closedLate) continue;
+    const rooms = sessionSpan(s).taskMinutes;
+    minutes += overhead !== null ? rooms * overhead : rooms;
+  }
+  const crew = Math.max(1, ...visit.map((s) => s.crewSize || 1));
+  if (visit.length < crew) minutes = (minutes * crew) / visit.length;
   if (minutes <= 0) return null;
-  return { minutes: Math.round(minutes), basis: doors > 0 ? 'door' : 'rooms' };
+  return { minutes: Math.round(minutes), basis: complete.length > 0 ? 'door' : 'rooms' };
 }
 
 export function buildOutcome(quote: QuoteRow, sessions: Session[], events: QuoteEventRecord[]): QuoteOutcome {
   const mine = events.filter((e) => e.analysisId === quote.id);
-  const jobs = sessions.filter((s) => s.analysisId === quote.id && s.source !== 'test');
+  // One filter for what counts as data, shared with the pace and overhead figures.
+  const jobs = sessions.filter((s) => s.analysisId === quote.id && countsAsData(s));
   const band = quoteSpread(quote.confidence);
 
   // ── Did they take it? ────────────────────────────────────────────────────
@@ -137,8 +175,9 @@ export function buildOutcome(quote: QuoteRow, sessions: Session[], events: Quote
 
   // ── Did it take as long as quoted? ───────────────────────────────────────
   // Judged with the band the price was given: inside it, the quote was right
-  // as far as it promised to be.
-  const timed = measured(jobs);
+  // as far as it promised to be. The latest visit is the one judged.
+  const timedVisits = visits(jobs);
+  const timed = timedVisits.length > 0 ? measureVisit(timedVisits[timedVisits.length - 1]) : null;
   const real = timed ?? (quote.booking?.actualMinutes ? { minutes: quote.booking.actualMinutes, basis: 'booking' as const } : null);
   let duration: QuoteOutcome['duration'] = { status: 'unknown', band };
   if (real && quote.predictedMinutes > 0) {
@@ -149,6 +188,7 @@ export function buildOutcome(quote: QuoteRow, sessions: Session[], events: Quote
       ratio,
       band,
       basis: real.basis,
+      ...(timed && timedVisits.length > 1 ? { visits: timedVisits.length } : {}),
     };
   }
 

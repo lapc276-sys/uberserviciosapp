@@ -1,4 +1,6 @@
 import Link from 'next/link';
+import { cookies } from 'next/headers';
+import { SESSION_COOKIE, can, verifySessionToken } from '@/lib/auth';
 import { getQuoteRows } from '@/lib/data';
 import { listSessions } from '@/lib/activity/store';
 import { listQuoteEvents } from '@/lib/outcomes/events';
@@ -73,6 +75,10 @@ function tone(kind: 'good' | 'bad' | 'mid' | 'none'): string {
 }
 
 export default async function ResultsPage() {
+  // Anyone in the admin can read this; marking is for who manages bookings,
+  // the same permission the route checks.
+  const session = await verifySessionToken((await cookies()).get(SESSION_COOKIE)?.value);
+  const canMark = Boolean(session && can(session.role, 'bookings:manage'));
   const rows = await getQuoteRows(200);
   const [sessions, events] = await Promise.all([listSessions(500), listQuoteEvents(rows.map((r) => r.id))]);
   const outcomes = rows.map((r) => buildOutcome(r, sessions, events));
@@ -88,6 +94,11 @@ export default async function ResultsPage() {
           Cada precio que dio la cámara, y lo que pasó después: si el cliente lo aceptó, si el trabajo duró lo
           cotizado y si le gustó cómo quedó. Las cotizaciones de demostración se ven abajo pero no cuentan.
         </p>
+        {!canMark && (
+          <p className="mt-2 max-w-2xl text-sm text-slate-500">
+            Solo lectura: tu usuario puede ver las respuestas, pero no marcarlas.
+          </p>
+        )}
         {!linksEnabled() && (
           <p className="mt-2 max-w-2xl text-sm text-amber-700 dark:text-amber-400">
             Sin AUTH_SECRET no hay enlaces para preguntarle al cliente. Puedes marcar las respuestas a mano.
@@ -228,6 +239,7 @@ export default async function ResultsPage() {
                   <div className="mt-3">
                     <OutcomeActions
                       id={q.id}
+                      canMark={canMark}
                       accepted={a.status}
                       feedbackPath={token ? feedbackPath(q.id, token) : null}
                     />

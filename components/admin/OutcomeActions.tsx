@@ -16,10 +16,13 @@ import type { AcceptedStatus } from '@/lib/outcomes/quote';
  */
 export function OutcomeActions({
   id,
+  canMark,
   accepted,
   feedbackPath,
 }: {
   id: string;
+  /** Whether this user may mark answers: the route refuses anyone else. */
+  canMark: boolean;
   accepted: AcceptedStatus;
   feedbackPath: string | null;
 }) {
@@ -77,6 +80,7 @@ export function OutcomeActions({
 
   return (
     <div className="space-y-2">
+      {canMark && (
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         <div className="flex items-center gap-2">
           <span className="text-xs text-slate-500">¿Aceptó?</span>
@@ -91,13 +95,18 @@ export function OutcomeActions({
           </div>
         )}
       </div>
-      {!taken && accepted !== 'no' && (
+      )}
+      {canMark && !taken && accepted !== 'no' && (
         <p className="text-xs text-slate-500">Cuando la marques aceptada, aquí sale el enlace para preguntarle al cliente si le gustó.</p>
       )}
       {taken && feedbackPath && (
         <div className="flex flex-wrap items-center gap-2">
           <a
-            href={`https://wa.me/?text=${encodeURIComponent(`¿Qué tal quedó la limpieza? Cuéntanos aquí, es un toque: ${url}`)}`}
+            // In both languages: the page it opens speaks the customer's, but
+            // this list does not know which one that is.
+            href={`https://wa.me/?text=${encodeURIComponent(
+              `¿Qué tal quedó la limpieza? Cuéntanos aquí, es un toque. / How did the cleaning go? It takes one tap: ${url}`,
+            )}`}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-sm font-medium text-white"

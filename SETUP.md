@@ -772,6 +772,10 @@ al final, **Delete Project**.
    **No las toques.**
 4. **Las tablas se crean solas** en la siguiente publicación a producción
    (`scripts/vercel-build.mjs`). En Vercel ya no hace falta `npm run db:push`.
+5. Si usas otra base de datos (Supabase, por ejemplo), pon `DATABASE_URL` con
+   la dirección del pooler **y** `DATABASE_URL_UNPOOLED` con la directa. Sin la
+   directa, la publicación se para y te dice que falta: por el pooler no se
+   pueden cambiar las tablas.
 
 ⚠️ Sin base de datos, en Vercel no se guarda nada: la app vive repartida en
 varias copias que aparecen y desaparecen, y lo que guarda en memoria se pierde.
