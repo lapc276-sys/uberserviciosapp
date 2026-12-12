@@ -12,6 +12,7 @@ import { OBJECT_TIME_COST } from './model';
 import { coerceTidying } from './tidying';
 import { damagePromptSection, knownDamage } from './damage';
 import { ISSUES, coerceConditions, type ObjectCondition } from './remarks';
+import { samplingFor } from './models';
 
 /**
  * A quick look at one room, mid-walkthrough, so the next question can be
@@ -227,15 +228,19 @@ export async function scoutRoom(
       ? frames
       : Array.from({ length: MAX_SCOUT_FRAMES }, (_, i) => frames[Math.round((i * (frames.length - 1)) / (MAX_SCOUT_FRAMES - 1))]);
 
+  // The same model as the final analysis, asked the way its family takes it
+  // (models.ts). An empty setting falls back too, rather than asking for "".
+  const model = process.env.OPENAI_VISION_MODEL?.trim() || 'gpt-4o';
+  const sampling = samplingFor(model, { temperature: 0.1, maxTokens: 800 });
+
   try {
     const res = await fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       signal: options.signal,
       body: JSON.stringify({
-        model: process.env.OPENAI_VISION_MODEL ?? 'gpt-4o',
-        temperature: 0.1,
-        max_tokens: 800,
+        model,
+        ...sampling.request,
         response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: SYSTEM_PROMPT },

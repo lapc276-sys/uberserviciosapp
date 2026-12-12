@@ -284,6 +284,7 @@ pasos que obligan a abrir la puerta.
 | Conteo de la nevera abierta: se guarda, no se cobra | `lib/vision/fridge.ts` |
 | Codificación de fotogramas | `lib/vision/frames.ts` |
 | Prompt y llamada al VLM | `lib/vision/analyzer.ts` |
+| Cómo pedirle a cada familia de modelos (GPT-4o o Astra) | `lib/vision/models.ts`, `scripts/vision-check.ts` |
 | Constantes de tiempo | `lib/vision/model.ts` |
 | Estimador determinista | `lib/vision/estimate.ts` |
 | Precios | `lib/vision/pricing.ts` |

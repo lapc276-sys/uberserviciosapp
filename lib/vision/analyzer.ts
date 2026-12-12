@@ -15,6 +15,7 @@ import { MATERIALS, knownMaterials } from './materials';
 import { coerceTidying } from './tidying';
 import { damagePromptSection, knownDamage } from './damage';
 import { coerceFridge, fridgePromptSection } from './fridge';
+import { samplingFor } from './models';
 import { ESTIMATE_VERSION, buildCommit, engineVersion, frameStats, noteServedModel, shortHash } from './provenance';
 
 /**
@@ -216,11 +217,16 @@ export const visionLlmAnalyzer: VisionAnalyzer = {
     const model = modelOverride?.trim() || process.env.OPENAI_VISION_MODEL?.trim() || DEFAULT_VISION_MODEL;
     // Everything in the request that can change the answer, besides the
     // model and the words. Hashed, so two analyses can be told apart by one id.
-    const config = {
+    // Asked the way this model's family takes it (models.ts): for GPT-4o the
+    // config, and so the hash, is exactly what it was before.
+    const sampling = samplingFor(model, {
       temperature: 0.2,
       // A seven-room apartment with objects, materials, counts and damage
       // per room runs past 2000, and a reply cut off mid-JSON prices nothing.
       maxTokens: 3000,
+    });
+    const config = {
+      ...sampling.config,
       detail,
       responseFormat: 'json_object',
     };
@@ -241,8 +247,7 @@ export const visionLlmAnalyzer: VisionAnalyzer = {
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({
           model,
-          temperature: config.temperature,
-          max_tokens: config.maxTokens,
+          ...sampling.request,
           response_format: { type: config.responseFormat },
           messages: [
             { role: 'system', content: SYSTEM_PROMPT },

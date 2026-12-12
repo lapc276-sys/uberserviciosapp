@@ -971,6 +971,24 @@ perro sube el pelo a 40) y no es lo que dijo el modelo.
   cotizaciones fallan a la vez. Se fija en `OPENAI_VISION_MODEL` con el
   nombre que `/admin/vision` muestra que contestó; el panel y el log avisan
   mientras sea un alias, y el log avisa si el modelo que contesta cambia.
+- **Dos familias de modelos, dos maneras de pedir** (`lib/vision/models.ts`).
+  GPT-4o acepta temperatura y `max_tokens`. Los nuevos (gpt-6.3-astra, que
+  salió el 11 dic 2026, gpt-5, la serie o) rechazan los dos, y una petición
+  rechazada no es una cotización lenta: es ninguna, y el cliente oye "prueba
+  con mejor luz".
+  - Van con `max_completion_tokens`, sin temperatura (solo admiten la suya,
+    1), y con margen para pensar (`REASONING_HEADROOM_TOKENS`, hipótesis).
+  - Con GPT-4o la petición y el `config` son los de antes: la misma versión
+    del motor. Hay test.
+  - **Antes de cambiar `OPENAI_VISION_MODEL`**, `scripts/vision-check.ts
+    <modelo>` pasa una foto lisa por el análisis y la mirada rápida de verdad,
+    y dice si las acepta, cuánto tardan y cuánto gastan. No dice si el modelo
+    ve bien: eso lo dice la comparación con fotos reales (`vision-retest`).
+    La temperatura baja que Astra no admite es lo primero que mide esa
+    comparación: si varía más entre dos miradas a la misma cocina.
+  - Astra no tiene versión con fecha: la versión va en el nombre, y la huella
+    del servidor (`system_fingerprint`) de cada análisis dice si cambió por
+    debajo.
 - **`engineVersion`** junta lo que cambia la respuesta para las mismas fotos
   (analizador, modelo, prompt, ajustes, tablas), **sin** el fingerprint del
   proveedor, que cambia cada semana. Es lo que ve un tenant en la API v1

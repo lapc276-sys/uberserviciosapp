@@ -304,6 +304,11 @@ Opcional en **Replit → Secrets**:
    `gpt-4o` a secas es un nombre que OpenAI puede cambiar de modelo sin
    avisar, y entonces el mismo cuarto empieza a dar otro precio. El panel te
    avisa mientras no esté fijado.
+5. **Antes de probar otro modelo** (por ejemplo `gpt-6.3-astra`), en la Shell:
+   `npx tsx scripts/vision-check.ts gpt-6.3-astra`. Dice si ese modelo acepta
+   las peticiones de la app. Si dice que no, **no lo pongas**: ningún cliente
+   recibiría precio. Y aunque diga que sí, falta comparar con fotos reales si
+   ve mejor que el actual, antes de cambiarlo para los clientes.
 
 ✅ **Resultado:**
 - La **cotización por cámara** pasa de demostración a inspección real: la IA

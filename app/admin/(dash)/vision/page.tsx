@@ -81,11 +81,20 @@ export default async function VisionAdminPage() {
             <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
               <span className="font-mono">OPENAI_VISION_MODEL</span> es{' '}
               <span className="font-mono">{pinWarning}</span>, un nombre que OpenAI puede cambiar de modelo sin avisar.
-              Fíjalo al nombre con fecha de la primera fila
               {engines[0]?.model && !isFloatingModelName(engines[0].model) ? (
-                <> (<span className="font-mono">{engines[0].model}</span>)</>
-              ) : null}{' '}
-              en los Secrets de Replit.
+                <>
+                  {' '}
+                  Fíjalo al nombre con fecha de la primera fila (<span className="font-mono">{engines[0].model}</span>)
+                  en las variables de entorno.
+                </>
+              ) : (
+                // gpt-6.3-astra and its family have no dated name to pin to.
+                <>
+                  {' '}
+                  OpenAI no da una versión con fecha de este modelo: cada análisis guarda la huella del servidor que
+                  contestó, para notar si cambia por debajo.
+                </>
+              )}
             </p>
           )}
         </div>
