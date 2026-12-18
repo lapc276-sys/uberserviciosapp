@@ -105,7 +105,8 @@ Se mira en los primeros segundos del objeto en el video:
 ### Objetos
 Se aceptan las mismas palabras que entiende el cronómetro por voz. En la
 cocina: estufa, horno, campana, nevera, congelador, microondas, lavavajillas,
-fregadero, encimera, salpicadero, gabinetes, placa. En el baño: inodoro o
+fregadero, encimera, salpicadero, gabinetes, placa, y **platos** (lavarlos a
+mano, toda la tanda). En el baño: inodoro o
 poceta, ducha, bañera o tina, mampara, espejo, lavamanos. En cualquier cuarto:
 ventana, cama, sofá, zócalos, ventilador, lavadora, secadora. También sirve el
 nombre del catálogo en inglés (`stove`, `range hood`…). La lista completa está
@@ -130,6 +131,28 @@ cuenta con la misma regla que ella:
 - `puerta` es todo lo que hay en los estantes de la puerta, junto.
 
 También vale contarlo en persona mientras se vacía la nevera.
+
+### Los platos: cuántas piezas había
+
+En la fila de los platos (`objeto`: `platos`), escribe en `notas` cuántas
+piezas había **antes de empezar**, así: `piezas 34`. Se compara con lo que
+contó la IA en la foto del fregadero (sale en `/admin/timings`, con los
+segundos por pieza), así que se cuenta con la misma regla que ella:
+
+- Una pieza es **lo que se lava por separado**: un plato, un vaso, una taza,
+  un tazón, una olla, una sartén, una tapa, un cubierto o un utensilio.
+- La tapa de un termo y la válvula que sale de esa tapa son **dos piezas**.
+  Un pitillo (pajita) es otra.
+- No se cuenta lo que ya está limpio en el escurridor, ni lo que hay dentro
+  del lavavajillas.
+- Las piezas de abajo de la pila **sí** se cuentan, aunque no salieran en la
+  foto: la IA solo puede contar las que ve, y justo esa diferencia es la que
+  se quiere medir.
+
+Lo más fácil es contarlas en persona, al secarlas o al guardarlas. Si además
+se quiere saber cuánto lleva cada tipo de pieza, se lavan por tandas (los
+vasos, luego los platos, luego las ollas) y se escribe una fila por tanda,
+con su número: `piezas 12 (vasos)`.
 
 ---
 

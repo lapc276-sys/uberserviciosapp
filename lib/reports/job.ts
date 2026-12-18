@@ -5,7 +5,7 @@ import { countCapFor, depthChoiceFor, isDeepService, objectMinutesFor, type Dept
 import { objectNoun } from '../vision/remarks';
 import { spanishLabels, type CrewPlan } from '../vision/plan';
 import { quoteSpread } from '../vision/pricing';
-import { ASK_DISHES_AT, ASK_PUT_AWAY_AT, DISHES, PUT_AWAY } from '../vision/tidying';
+import { ASK_DISHES_AT, ASK_PUT_AWAY_AT, DISHES, DISHES_TASK, PUT_AWAY } from '../vision/tidying';
 import { ROOM_LABELS_ES, type PropertyAnalysis, type RoomAnalysis, type RoomType, type SoilDimension } from '../vision/types';
 import { taskFor, type RepairRequest } from '../vision/upsell';
 import {
@@ -306,9 +306,9 @@ function tidyingLines(room: RoomAnalysis, choices: DepthChoices | undefined) {
       else notAsked.push(`Unas ${t.elsewhere} cosas parecen de otro cuarto. No se preguntó: apártalas solo para limpiar`);
     }
     if (t.dishes >= ASK_DISHES_AT) {
-      if (dishes === 'deep') asked.push(`Lava los platos: unos ${t.dishes}`);
-      else if (dishes === 'surface') notAsked.push(`No pidió lavar los platos (hay unos ${t.dishes})`);
-      else notAsked.push(`Hay unos ${t.dishes} platos por lavar. No se preguntó y no está en las horas`);
+      if (dishes === 'deep') asked.push(`${DISHES_TASK}: unas ${t.dishes} piezas`);
+      else if (dishes === 'surface') notAsked.push(`No pidió lavar los platos (hay unas ${t.dishes} piezas)`);
+      else notAsked.push(`Hay unas ${t.dishes} piezas por lavar. No se preguntó y no está en las horas`);
     }
   } else if (putAway === 'deep') {
     // An older walkthrough asked without a count, and promised no minutes.

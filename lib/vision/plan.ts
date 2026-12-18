@@ -1,7 +1,7 @@
 import { ROOM_LABELS_ES, type ProductPreference, type RoomAnalysis, type RoomType } from './types';
 import { SUPPLY_CATALOG, type SupplyPlan } from './supplies';
 import { MATERIALS, WARN_AT_CONFIDENCE } from './materials';
-import { DISHES, PUT_AWAY } from './tidying';
+import { DISHES, DISHES_TASK, PUT_AWAY } from './tidying';
 import { depthChoiceFor, depthGapFor, isDeepService, type DepthChoices } from './model';
 import { taskFor } from './upsell';
 import { damageCaution } from './damage';
@@ -352,7 +352,7 @@ function cleanActions(work: RoomWork, serviceSlug: string, choices?: DepthChoice
     actions.push(`Lleva a su cuarto lo que no es de aquí (unas ${t.elsewhere} cosas).`);
   }
   if (t && t.dishes > 0 && depthChoiceFor(DISHES, room.type, choices) === 'deep') {
-    actions.push(`Lava los platos y las ollas (unos ${t.dishes}).`);
+    actions.push(`${DISHES_TASK} (unas ${t.dishes} piezas).`);
   }
 
   for (const p of work.early) {

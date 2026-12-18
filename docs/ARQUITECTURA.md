@@ -282,6 +282,8 @@ pasos que obligan a abrir la puerta.
 | Cotización → resultado: lo que dijeron el cliente y el dueño, sin borrar nada | `lib/outcomes/events.ts`, `app/api/quote-events/route.ts`, `app/api/admin/quotes/[id]/outcome/route.ts` |
 | Cotización → resultado: la pregunta al cliente y su enlace firmado | `app/opinion/[id]/page.tsx`, `components/reports/FeedbackForm.tsx`, `lib/reports/link.ts` |
 | Conteo de la nevera abierta: se guarda, no se cobra | `lib/vision/fridge.ts` |
+| Platos: qué es una pieza (la regla para la IA y para quien cuenta a mano) | `lib/vision/tidying.ts` (`DISHES_RULE`), `docs/ANOTACION.md` |
+| «Platos» en el cronómetro, y por qué sin un sí no cuentan en el cuarto | `lib/workers/job.ts`, `lib/workers/pace.ts` (`outsideRoomPrediction`) |
 | Codificación de fotogramas | `lib/vision/frames.ts` |
 | Prompt y llamada al VLM | `lib/vision/analyzer.ts` |
 | Cómo pedirle a cada familia de modelos (GPT-4o o Astra) | `lib/vision/models.ts`, `scripts/vision-check.ts` |

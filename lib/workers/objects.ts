@@ -1,8 +1,11 @@
+import { DISHES } from '../vision/tidying';
+
 /**
  * What a cleaner calls each catalogue object out loud, in both languages.
  *
- * The keys are OBJECT_TIME_COST keys (lib/vision/model.ts), so every object
- * that can be named can be set against a prediction. The first word of each
+ * The keys are OBJECT_TIME_COST keys (lib/vision/model.ts), or one of the
+ * COUNTED_TASKS below, so every object that can be named can be set against a
+ * prediction. The first word of each
  * list is the label on screen. Matching is done on normalized text (no
  * accents, lower case), so "baño", "bano" and "Baño" are one word.
  *
@@ -19,7 +22,9 @@ export const OBJECT_WORDS: Record<string, string[]> = {
   refrigerator: ['nevera', 'refrigerador', 'refrigeradora', 'refri', 'heladera', 'fridge', 'refrigerator'],
   freezer: ['congelador', 'freezer'],
   microwave: ['microondas', 'microwave'],
-  dishwasher: ['lavavajillas', 'lavaplatos', 'dishwasher'],
+  // "lava platos" is "lavaplatos" heard as two words: the longer phrase wins,
+  // so it stays the dishwasher instead of starting the dishes.
+  dishwasher: ['lavavajillas', 'lavaplatos', 'lava platos', 'lava vajillas', 'dishwasher'],
   'toaster oven': ['horno tostador', 'toaster oven'],
   'air fryer': ['freidora', 'air fryer'],
   sink: ['fregadero', 'lavamanos', 'lavabo', 'tarja', 'sink'],
@@ -40,7 +45,18 @@ export const OBJECT_WORDS: Record<string, string[]> = {
   'ceiling fan': ['ventilador', 'ceiling fan'],
   'washing machine': ['lavadora', 'washing machine', 'washer'],
   dryer: ['secadora', 'dryer'],
+  // Counted, not catalogued: the dishes have no OBJECT_TIME_COST entry, but
+  // the model counted them piece by piece (lib/vision/tidying.ts), so they
+  // have a prediction to time against like any object. No "fregar": in Spain
+  // that is mopping, and a word that means two jobs starts the wrong one.
+  [DISHES]: ['platos', 'trastes', 'vajilla', 'ollas', 'dishes'],
 };
+
+/**
+ * The jobs that are counted rather than catalogued — named and timed like an
+ * object, predicted from a count instead of from OBJECT_TIME_COST.
+ */
+export const COUNTED_TASKS: readonly string[] = [DISHES];
 
 /** "fridge" and "refrigerator" are one appliance: the key a timer uses. */
 export const SAME_AS: Record<string, string> = { fridge: 'refrigerator', couch: 'sofa' };

@@ -1,4 +1,5 @@
 import type { Session, Segment, WorkerRecord } from '../activity/store';
+import { DISHES } from '../vision/tidying';
 import type { JobRoom } from './job';
 
 /**
@@ -114,6 +115,19 @@ export interface TaskObservation {
  */
 export function countsAsData(session: Pick<Session, 'source'>): boolean {
   return session.source !== 'test';
+}
+
+/**
+ * Work timed in a room that the room's prediction does not contain: the
+ * dishes, when the customer never said yes to them (lib/workers/job.ts
+ * freezes that as their depth). They are learned from on their own — the
+ * seconds per piece are a guess either way — and kept out of the room's
+ * minutes, or a room that went exactly as predicted would look slow by
+ * exactly the dishes. Judging the quote leaves them out for the same reason
+ * (lib/outcomes/quote.ts).
+ */
+export function outsideRoomPrediction(seg: Pick<Segment, 'taskKey' | 'depth'>): boolean {
+  return seg.taskKey === DISHES && seg.depth !== 'deep';
 }
 
 function workerKey(s: Session): string {
@@ -236,11 +250,12 @@ export function observationsFrom(
         });
       }
 
-      if (segs.some((g) => !g.endedAt || g.excluded)) continue;
-      const predicted = segs.find((g) => !g.taskKey && (g.predictedMinutes ?? 0) > 0)?.predictedMinutes ?? 0;
       // Room = everything done in it, extras included, because the room's
-      // prediction includes them.
-      const actual = segs.reduce((m, g) => m + minutesOf(g), 0);
+      // prediction includes them — and nothing it does not include.
+      const inRoom = segs.filter((g) => !outsideRoomPrediction(g));
+      if (inRoom.some((g) => !g.endedAt || g.excluded)) continue;
+      const predicted = inRoom.find((g) => !g.taskKey && (g.predictedMinutes ?? 0) > 0)?.predictedMinutes ?? 0;
+      const actual = inRoom.reduce((m, g) => m + minutesOf(g), 0);
       if (predicted <= 0 || actual <= 0) continue;
 
       rooms.push({
@@ -251,12 +266,12 @@ export function observationsFrom(
         region: s.region ?? null,
         serviceSlug: s.serviceSlug ?? null,
         roomKey,
-        roomType: segs[0].roomType,
+        roomType: inRoom[0].roomType,
         actualMinutes: round2(actual),
         predictedMinutes: predicted,
         ratio: round3(actual / predicted),
         together,
-        startedAt: segs[0].startedAt,
+        startedAt: inRoom[0].startedAt,
         crewSize: s.crewSize,
         ...ctx,
       });

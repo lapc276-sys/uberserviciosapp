@@ -44,6 +44,8 @@
     "dishwasher": [
       "lavavajillas",
       "lavaplatos",
+      "lava platos",
+      "lava vajillas",
       "dishwasher"
     ],
     "toaster oven": [
@@ -140,6 +142,13 @@
     "dryer": [
       "secadora",
       "dryer"
+    ],
+    "dishes": [
+      "platos",
+      "trastes",
+      "vajilla",
+      "ollas",
+      "dishes"
     ]
   },
   "sameAs": {

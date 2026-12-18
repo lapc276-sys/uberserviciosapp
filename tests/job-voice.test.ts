@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseJobVoice } from '../lib/workers/voice';
 import { jobRooms } from '../lib/workers/job';
-import { OBJECT_WORDS, findObject, objectLabel } from '../lib/workers/objects';
+import { COUNTED_TASKS, OBJECT_WORDS, findObject, objectLabel } from '../lib/workers/objects';
 import { OBJECT_TIME_COST } from '../lib/vision/model';
 import type { RoomAnalysis } from '../lib/vision/types';
 
@@ -41,8 +41,12 @@ const rooms = jobRooms(
 
 const say = (text: string, current?: string) => parseJobVoice(text, rooms, current ? { roomKey: current } : null);
 
-test('every word list names a catalogue object, so every object can be predicted', () => {
-  for (const key of Object.keys(OBJECT_WORDS)) assert.ok(OBJECT_TIME_COST[key], `"${key}" is not in OBJECT_TIME_COST`);
+test('every word list names something with a prediction: a catalogue object or a counted job', () => {
+  for (const key of Object.keys(OBJECT_WORDS)) {
+    assert.ok(OBJECT_TIME_COST[key] || COUNTED_TASKS.includes(key), `"${key}" is neither in OBJECT_TIME_COST nor counted`);
+  }
+  // A counted job is never a catalogue object as well: it would be predicted twice.
+  for (const key of COUNTED_TASKS) assert.equal(OBJECT_TIME_COST[key], undefined, key);
 });
 
 test('an object starts its own clock in the room that has it', () => {

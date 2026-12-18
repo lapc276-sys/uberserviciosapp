@@ -1,6 +1,6 @@
 import { quoteSpread } from '../vision/pricing';
 import { sessionSpan, type Session } from '../activity/store';
-import { countsAsData } from '../workers/pace';
+import { countsAsData, outsideRoomPrediction } from '../workers/pace';
 import type { QuoteEventRecord } from './events';
 
 /**
@@ -129,22 +129,30 @@ function visits(sessions: Session[]): Session[][] {
  * half door-to-door and half stopwatch. With nobody to scale by, the rooms
  * stand alone and the basis says so. When fewer people timed the job than
  * worked it, the ones who did are taken as the rest's measure.
+ *
+ * Work the quote never contained — dishes washed without a yes — comes out
+ * of every side: a quote is judged on the work it quoted.
  */
 function measureVisit(visit: Session[]): { minutes: number; basis: 'door' | 'rooms' } | null {
   const complete = visit.filter((s) => !s.closedLate);
-  const door = complete.reduce((sum, s) => sum + (sessionSpan(s).doorToDoorMinutes ?? 0), 0);
-  const task = complete.reduce((sum, s) => sum + sessionSpan(s).taskMinutes, 0);
+  const door = complete.reduce((sum, s) => sum + Math.max(0, (sessionSpan(s).doorToDoorMinutes ?? 0) - unquotedMinutes(s)), 0);
+  const task = complete.reduce((sum, s) => sum + Math.max(0, sessionSpan(s).taskMinutes - unquotedMinutes(s)), 0);
   const overhead = complete.length > 0 && task > 0 ? door / task : null;
   let minutes = complete.length > 0 ? door : 0;
   for (const s of visit) {
     if (!s.closedLate) continue;
-    const rooms = sessionSpan(s).taskMinutes;
+    const rooms = Math.max(0, sessionSpan(s).taskMinutes - unquotedMinutes(s));
     minutes += overhead !== null ? rooms * overhead : rooms;
   }
   const crew = Math.max(1, ...visit.map((s) => s.crewSize || 1));
   if (visit.length < crew) minutes = (minutes * crew) / visit.length;
   if (minutes <= 0) return null;
   return { minutes: Math.round(minutes), basis: complete.length > 0 ? 'door' : 'rooms' };
+}
+
+/** Minutes timed on work outside the quote, the same segments the pace leaves out of a room. */
+function unquotedMinutes(s: Session): number {
+  return s.segments.reduce((sum, g) => sum + (!g.excluded && outsideRoomPrediction(g) ? (g.minutes ?? 0) : 0), 0);
 }
 
 export function buildOutcome(quote: QuoteRow, sessions: Session[], events: QuoteEventRecord[]): QuoteOutcome {

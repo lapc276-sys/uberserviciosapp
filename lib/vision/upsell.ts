@@ -427,8 +427,8 @@ export function questionsForRoom(
       roomType,
       prompt:
         lang === 'en'
-          ? `I can see about ${tidying.dishes} dishes and pots waiting to be washed. Would you like us to wash them?`
-          : `Veo unos ${tidying.dishes} platos y ollas por lavar. ¿Quieres que los lavemos?`,
+          ? `I can see about ${tidying.dishes} pieces to wash: plates, glasses and pots. Would you like us to wash them?`
+          : `Veo unas ${tidying.dishes} piezas por lavar, entre platos, vasos y ollas. ¿Quieres que las lavemos?`,
       extraMinutes: Math.round(dishesMinutes(tidying)),
       yes: 'deep',
     });

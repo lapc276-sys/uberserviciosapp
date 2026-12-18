@@ -157,7 +157,7 @@ test('what the customer said yes to is an instruction; what they declined is not
   // Ranked by the minutes it was charged, said without them.
   assert.equal(k.effort, 'Lo que más tiempo lleva: el horno');
   assert.ok(k.asked.includes('Lleva cada cosa a su sitio: unas 6 son de otro cuarto'));
-  assert.ok(k.notAsked.includes('No pidió lavar los platos (hay unos 10)'));
+  assert.ok(k.notAsked.includes('No pidió lavar los platos (hay unas 10 piezas)'));
   // The fridge was seen but never asked about: on a standard clean that is not news.
   assert.ok(!k.asked.some((a) => /nevera/.test(a)));
   // Yes to the microwave, but the final look saw no microwave: flagged, not hidden.
@@ -169,7 +169,7 @@ test('unanswered tidying is said as not asked, and never as work to do', () => {
   const k = built.rooms.find((r) => r.label === 'Cocina')!;
   assert.deepEqual(k.asked, []);
   assert.ok(k.notAsked.some((l) => /parecen de otro cuarto\. No se preguntó/.test(l)));
-  assert.ok(k.notAsked.some((l) => /platos por lavar\. No se preguntó y no está en las horas/.test(l)));
+  assert.ok(k.notAsked.some((l) => /piezas por lavar\. No se preguntó y no está en las horas/.test(l)));
 });
 
 test('on a deep clean, a "no" is what the crew has to be told', () => {

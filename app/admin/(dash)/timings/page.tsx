@@ -5,6 +5,8 @@ import { companyPace, countsAsData, observationsFrom, paceTable, type PaceEstima
 import { ROOM_BASE_MINUTES } from '@/lib/vision/model';
 import { ROOM_LABELS, type FridgeContents, type RoomType } from '@/lib/vision/types';
 import { fridgeCounts, fridgeTotal } from '@/lib/vision/fridge';
+import { TIDY_SECONDS } from '@/lib/vision/tidying';
+import { jobRooms, timedDishes, type JobRoom } from '@/lib/workers/job';
 import { getVisionAnalysis } from '@/lib/data';
 
 export const metadata: Metadata = buildMetadata({
@@ -51,11 +53,17 @@ export default async function TimingsPage() {
   // What the model counted inside the fridge, shown beside the time the fridge
   // took: the comparison that decides whether the count ever reaches a price
   // (lib/vision/fridge.ts). Read here, on the server, from the stored quote.
+  // The same for the dishes, whose count is already priced at a guessed
+  // number of seconds per piece (lib/vision/tidying.ts).
   const fridges = new Map<string, FridgeContents[]>();
+  const jobs = new Map<string, JobRoom[]>();
   await Promise.all(
     [...new Set(recent.flatMap((s) => (s.analysisId ? [s.analysisId] : [])))].map(async (id) => {
-      const counted = fridgeCounts((await getVisionAnalysis(id))?.analysis.observations);
+      const stored = await getVisionAnalysis(id);
+      if (!stored) return;
+      const counted = fridgeCounts(stored.analysis.observations);
       if (counted.length) fridges.set(id, counted);
+      if (Array.isArray(stored.analysis.rooms)) jobs.set(id, jobRooms(stored.analysis, stored.serviceSlug));
     }),
   );
 
@@ -282,6 +290,13 @@ export default async function TimingsPage() {
                     · todavía no se cobra
                   </p>
                 )}
+                {s.analysisId &&
+                  timedDishes(s, jobs.get(s.analysisId) ?? []).map((d) => (
+                    <p key={d.roomKey} className="mt-1 text-xs text-slate-500" data-testid="job-dishes">
+                      Platos · {d.label}, según la IA: {d.pieces} piezas · se lavaron en {Math.round(d.seconds / 60)} min →{' '}
+                      {Math.round(d.seconds / d.pieces)} s por pieza (el precio supone {TIDY_SECONDS.dish} s, sin medir)
+                    </p>
+                  ))}
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {s.segments.map((seg) => (
                     <span

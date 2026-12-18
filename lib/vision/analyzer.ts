@@ -12,7 +12,7 @@ import {
 import { appaPromptRubric } from './appa';
 import { OBJECT_TIME_COST } from './model';
 import { MATERIALS, knownMaterials } from './materials';
-import { coerceTidying } from './tidying';
+import { coerceTidying, DISHES_RULE } from './tidying';
 import { damagePromptSection, knownDamage } from './damage';
 import { coerceFridge, fridgePromptSection } from './fridge';
 import { samplingFor } from './models';
@@ -73,9 +73,9 @@ ${Object.entries(MATERIALS)
 A material changes which product may touch the surface, so a wrong one matters: report it only when the surface is visible, and lower your confidence when it could be an imitation. Never report brand names, model names, or how expensive anything looks — only what a surface is made of.
 
 Count what has to be put away before the room can be cleaned. These are counts of things you can see, not judgements of effort:
-- toClear: items lying on the floor, counters, tables, beds or other surfaces that a cleaner would have to pick up or move to clean underneath — clothes, toys, shoes, papers, bags, bottles, appliances left out. Count each loose item once; a neat stack of books on a shelf is not an item to clear.
-- elsewhere: of those, how many plainly belong in a different room — a sock in the kitchen, a toothbrush by the kitchen sink, a frying pan in the bedroom. Never more than toClear.
-- dishes: dishes, cups, pots, pans and utensils waiting to be washed, in or beside the sink or anywhere else. Count roughly; a full sink is somewhere around 20 to 40.
+- toClear: items lying on the floor, counters, tables, beds or other surfaces that a cleaner would have to pick up or move to clean underneath — clothes, toys, shoes, papers, bags, bottles, appliances left out. Count each loose item once; a neat stack of books on a shelf is not an item to clear. Dirty dishes are not items to clear: they are counted under dishes.
+- elsewhere: of those, how many plainly belong in a different room — a sock in the kitchen, a toothbrush by the kitchen sink, a bath towel on the bedroom floor. Never more than toClear.
+- ${DISHES_RULE}
 If you cannot see the floor or the surfaces well, count only what you can see and lower the room's confidence.
 
 ${fridgePromptSection()}

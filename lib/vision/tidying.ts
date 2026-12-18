@@ -23,8 +23,9 @@ import { depthChoiceFor, type DepthChoices } from './model';
  *   putting    Carrying things that belong in another room to that room.
  *   away       Asked, never assumed — deciding where somebody's belongings
  *              live is not a cleaner's call to make for them.
- *   dishes     Washing what is in the sink. Asked: plenty of cleaning
- *              companies do not do dishes at all, and it is a different job.
+ *   dishes     Washing what is in the sink, counted piece by piece
+ *              (DISHES_RULE). Asked: plenty of cleaning companies do not do
+ *              dishes at all, and it is a different job.
  *
  * Per-item times come from MOST (Maynard Operation Sequence Technique), the
  * industrial work-measurement standard. Its worked pick-and-place sequence —
@@ -46,12 +47,49 @@ export const TIDY_SECONDS = {
    */
   elsewhere: 15,
   /**
-   * Hand-washing one item. The widest guess in the file: a mug is ten
-   * seconds and a pan with burnt grease is three minutes. A mixed sink
-   * averages somewhere near here.
+   * Hand-washing one piece, as DISHES_RULE counts them. The widest guess in
+   * the file: a fork is five seconds and a pan with burnt grease is three
+   * minutes. A mixed sink averages somewhere near here — or did, while a
+   * mug and its lid were one item. Counted per piece, the average piece may
+   * turn out faster than this; the «Platos» task on the job timer
+   * (lib/workers/job.ts) is what will say, not a guess in either direction.
    */
   dish: 40,
 } as const;
+
+/**
+ * What one dish is, written once.
+ *
+ * Both looks at a room count by it — the quick one mid-walkthrough, whose
+ * number the customer hears in the question, and the final one, whose number
+ * is priced — and so does a person counting the same sink by hand
+ * (docs/ANOTACION.md). Two rules would make that comparison measure the rules
+ * instead of the model, exactly as with the fridge (fridge.ts).
+ *
+ * The unit is whatever gets washed separately, because that is what takes the
+ * time: a travel mug, its lid and the valve inside the lid are three trips
+ * under the tap. It replaced "count roughly; a full sink is around 20 to 40",
+ * which was an anchor rather than a rule — and it was moving the count. On
+ * the one sink tried (18 dec 2026, washed in 14 min), GPT-4o counted 20–25
+ * with the anchor and 15 without it, the same 15 three times; gpt-6.3-astra
+ * counted 26. It went anyway: a count partly made of a number in the prompt
+ * cannot be compared with a person's count of the same sink. If models fall
+ * short on piles, the correction goes in code, measured — not back into the
+ * prompt. (Asking them to count what is "partly hidden" changed nothing for
+ * GPT-4o and made Astra's count wander, 24 to 29.)
+ *
+ * Dishes are counted here and nowhere else. A model that also listed them in
+ * toClear charged the same pots twice: once to move them, once to wash them.
+ */
+export const DISHES_RULE =
+  'dishes: pieces waiting to be washed by hand, in or beside the sink or anywhere else. A piece is whatever gets washed separately: a plate, a glass, a cup, a bowl, a pot, a pan, a lid, a piece of cutlery or a utensil. A lid and a straw are pieces of their own, and so is a valve or seal that comes out of a lid. Do not count what is already clean in a drying rack, or anything inside a closed dishwasher. Count dishes only here, never also in toClear. Count the pieces you can see; when a pile hides what is under it, count what is visible rather than guessing what is underneath.';
+
+/**
+ * The crew's line for the dishes — on the plan, in the report and on the
+ * timer's button. One phrase, as for every sold task (taskFor in upsell.ts),
+ * so what the customer said yes to and what is timed cannot drift apart.
+ */
+export const DISHES_TASK = 'Lava los platos y las ollas';
 
 /**
  * Ceilings on what a count may claim.

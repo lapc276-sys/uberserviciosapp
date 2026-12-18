@@ -9,7 +9,7 @@ import {
   type TidyingCounts,
 } from './types';
 import { OBJECT_TIME_COST } from './model';
-import { coerceTidying } from './tidying';
+import { coerceTidying, DISHES_RULE } from './tidying';
 import { damagePromptSection, knownDamage } from './damage';
 import { ISSUES, coerceConditions, type ObjectCondition } from './remarks';
 import { samplingFor } from './models';
@@ -63,9 +63,9 @@ For each object, also rate how dirty THAT object looks, as "dirt": 0 = clean, 1 
 Also rate clutter 0-100: how much is out of place and would have to be moved before cleaning could start. 0 is clear surfaces, 100 is unusable.
 
 And count, roughly, three things you can see:
-- toClear: loose items on floors and surfaces that would have to be moved to clean — clothes, toys, shoes, papers, bottles
+- toClear: loose items on floors and surfaces that would have to be moved to clean — clothes, toys, shoes, papers, bottles. Not dirty dishes: those are counted under dishes.
 - elsewhere: of those, how many plainly belong in a different room, like a sock in the kitchen. Never more than toClear.
-- dishes: dishes, cups, pots and pans waiting to be washed
+- ${DISHES_RULE}
 
 ${damagePromptSection()}
 

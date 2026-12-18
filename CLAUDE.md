@@ -237,6 +237,39 @@ fijos en `model.ts`, sin medir, esté llena o vacía.
   cartones, de noche. Si el modelo cuenta mal, lo siguiente es un detector como
   segunda opinión, conectado detrás de `VisionAnalyzer`.
 
+### Los platos se cuentan por pieza, y se cronometran
+
+Pedido del dueño (18 dic 2026), después de lavar en 14 min un fregadero que
+la IA contó como 20–25 platos.
+
+- **Una pieza es lo que se lava por separado**: un termo, su tapa y la
+  válvula de la tapa son tres. La regla está escrita una vez (`DISHES_RULE`
+  en `lib/vision/tidying.ts`). La usan las dos miradas: la rápida, cuyo
+  número oye el cliente ("Veo unas 30 piezas por lavar"), y la final, que es
+  la que se cobra. Y la usa quien cuenta a mano (`docs/ANOTACION.md`).
+- **Los platos se cuentan solo en `dishes`**, nunca también en `toClear`.
+  Astra los contaba en los dos: las mismas ollas se cobraban por moverlas y
+  por lavarlas.
+- **Sin ancla.** El prompt decía "un fregadero lleno son 20 a 40". Sin esa
+  frase, en la misma foto GPT-4o cuenta 15 (antes 20–25), las tres veces; Astra
+  cuenta 26. Se quitó igual: un conteo empujado por un número del prompt no se
+  compara con el de una persona. Si el modelo se queda corto con las pilas, se
+  corrige en el código y medido, no devolviendo el ancla.
+- **«Platos» en el cronómetro** (`/pilot/tiempo`) sale en cada cuarto donde la
+  IA contó platos, con botón y por voz ("platos" … "termino"; "lavaplatos"
+  sigue siendo el lavavajillas). Lo previsto es piezas × `TIDY_SECONDS.dish`
+  (40 s, hipótesis).
+- **Sin un sí del cliente, el botón lo dice** ("no estaban en el precio"), y
+  sus minutos van aparte. Cuentan como tarea (segundos por pieza), pero no en
+  el cociente del cuarto ni en «¿duró lo cotizado?»: una cocina que salió como
+  se predijo no puede parecer lenta por un fregadero que nadie pagó. Lo decide
+  `outsideRoomPrediction` (`lib/workers/pace.ts`) con la profundidad
+  congelada en el segmento: `deep` es un sí.
+- **`/admin/timings` enseña los segundos por pieza**: el tiempo de «Platos»
+  contra lo que contó la IA. Con las tapas contadas aparte, la pieza media
+  puede salir más rápida que 40 s. **No se cambia con un fregadero**: es la
+  misma regla que las constantes de tiempo.
+
 ### El plan del limpiador ordena el trabajo y no toca el precio
 
 `lib/vision/plan.ts` saca de cada análisis el orden del día: primero se rocía
