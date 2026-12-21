@@ -17,11 +17,13 @@ import {
   OPEN_WALK_FRAMES,
   SEEN_STEPS,
   openSpace,
+  seenObjectsFor,
   stepsFromSeen,
   templateFromSpeech,
   templateKeyOf,
   type CaptureStep,
 } from '@/lib/capture/guide';
+import type { SeenTag } from '@/lib/vision/tags';
 import { SettleWatcher, STILL, difference, signatureOf, spreadPick, type Signature } from '@/lib/capture/scene';
 import { SAY, grayOf, isTooDark, panTooFast, sharpnessOf, usablePanFrames } from '@/lib/capture/quality';
 import {
@@ -337,6 +339,150 @@ interface SeenLite {
 }
 
 /**
+ * "Lo que vi": a room's sweep with what its first look recognised, shown
+ * once, before its first close-up, until the person starts. While it is up
+ * the close-up does not watch for a shot — somebody reading labels holds the
+ * phone still, and a still phone is what takes a close-up.
+ */
+interface Overview {
+  spaceKey: string;
+  /** The close-up it stands in front of; the walk resumes there. */
+  stepId: string;
+  /** The frames the look read, in the order the phone moved. */
+  frames: string[];
+  /** What that first close-up is about: its label gets the ring. */
+  first: string[];
+}
+
+/** A label pinned on the sweep: it has a frame and a place in it. */
+type PlacedTag = SeenTag & { frame: number; x: number; y: number };
+
+function isPlaced(tag: SeenTag): tag is PlacedTag {
+  return tag.frame !== undefined && tag.x !== undefined && tag.y !== undefined;
+}
+
+/** What "Lo que vi" can pin: a label with a place, on a frame the phone kept. */
+function pinnable(tags: SeenTag[], frames: number): PlacedTag[] {
+  return tags.filter(isPlaced).filter((t) => t.frame <= frames);
+}
+
+/**
+ * A label as the scout route sends it, checked. A place is the frame and both
+ * coordinates, inside the photo, or nothing — half a place pins nothing.
+ */
+function isTag(t: unknown): t is SeenTag {
+  const tag = t as Partial<SeenTag> | null;
+  if (!tag || typeof tag.name !== 'string' || typeof tag.label !== 'string') return false;
+  if (tag.detail !== undefined && typeof tag.detail !== 'string') return false;
+  if (tag.frame === undefined && tag.x === undefined && tag.y === undefined) return true;
+  const unit = (v: unknown) => typeof v === 'number' && v >= 0 && v <= 1;
+  return Number.isInteger(tag.frame) && (tag.frame ?? 0) >= 1 && unit(tag.x) && unit(tag.y);
+}
+
+/** Keeps a label inside its photo: the model's place is approximate, a label off the edge unreadable. */
+function within(v: number, edge: number): number {
+  return Math.min(1 - edge, Math.max(edge, v));
+}
+
+/**
+ * The sweep, frame by frame, each with its labels where the look saw them,
+ * and a ring on the first thing to film. Opens on that thing's frame; the
+ * rest are a swipe away, in the order the phone moved.
+ */
+function SeenOverview({
+  frames,
+  tags,
+  first,
+  here,
+  hint,
+}: {
+  frames: string[];
+  tags: PlacedTag[];
+  first: string[];
+  here: string;
+  hint: string;
+}) {
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const target = tags.find((t) => first.includes(t.name)) ?? null;
+  const start = target ? Math.min(frames.length - 1, target.frame - 1) : 0;
+  const [at, setAt] = useState(start);
+
+  useEffect(() => {
+    const strip = stripRef.current;
+    if (strip) strip.scrollLeft = start * strip.clientWidth;
+  }, [start]);
+
+  return (
+    <div className="absolute inset-0 flex flex-col bg-black pb-3 pt-44" data-testid="seen-overview">
+      <div
+        ref={stripRef}
+        onScroll={(e) => setAt(Math.round(e.currentTarget.scrollLeft / Math.max(1, e.currentTarget.clientWidth)))}
+        className="flex min-h-0 flex-1 snap-x snap-mandatory overflow-x-auto"
+      >
+        {frames.map((src, i) => (
+          <div key={i} className="flex h-full w-full shrink-0 snap-center items-center justify-center px-3">
+            <div className="relative inline-block">
+              {/* eslint-disable-next-line @next/next/no-img-element -- a frame held in memory, never a URL */}
+              <img src={src} alt="" className="block max-h-[calc(100dvh-20rem)] max-w-full rounded-2xl" />
+              {tags
+                .filter((t) => t.frame === i + 1)
+                .map((t) => {
+                  const left = `${within(t.x, 0.14) * 100}%`;
+                  const top = `${within(t.y, 0.08) * 100}%`;
+                  const isTarget = target?.label === t.label;
+                  // The first thing to film says so on its own label: one piece,
+                  // not a second one floating above that lands on a neighbour.
+                  return isTarget ? (
+                    <span key={t.label}>
+                      <span
+                        aria-hidden
+                        className="absolute z-10 h-20 w-20 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-amber-400 shadow-[0_0_18px_rgba(251,191,36,0.7)]"
+                        style={{ left, top }}
+                      />
+                      <span
+                        className="absolute z-10 inline-flex -translate-x-1/2 -translate-y-1/2 flex-col items-start whitespace-nowrap rounded-xl bg-amber-400 px-2.5 py-1 text-xs font-semibold leading-tight text-slate-900 shadow-lg"
+                        style={{ left, top }}
+                        data-testid="seen-tag"
+                      >
+                        <span className="text-[10px] font-bold uppercase tracking-wide" data-testid="seen-here">
+                          {here}
+                        </span>
+                        <span>
+                          {t.label}
+                          {t.detail && ` · ${t.detail}`}
+                        </span>
+                      </span>
+                    </span>
+                  ) : (
+                    <span
+                      key={t.label}
+                      className="absolute inline-flex -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/20 bg-slate-900/80 px-2.5 py-1 text-xs font-semibold text-white"
+                      style={{ left, top }}
+                      data-testid="seen-tag"
+                    >
+                      <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                      {t.label}
+                      {t.detail && <span className="text-amber-300">· {t.detail}</span>}
+                    </span>
+                  );
+                })}
+            </div>
+          </div>
+        ))}
+      </div>
+      {frames.length > 1 && (
+        <div className="flex justify-center gap-1.5 pt-2" aria-hidden>
+          {frames.map((_, i) => (
+            <span key={i} className={`h-1.5 w-1.5 rounded-full ${i === at ? 'bg-white' : 'bg-white/35'}`} />
+          ))}
+        </div>
+      )}
+      <p className="px-4 pt-2 text-center text-xs text-white/75">{hint}</p>
+    </div>
+  );
+}
+
+/**
  * After asking for light, how long a step waits for it before shooting what
  * it has. Long enough to reach a switch; short enough that a home with a
  * blown bulb is not a walkthrough that stops.
@@ -585,12 +731,37 @@ export function GuidedCapture({
   const adaptedRef = useRef<Set<string>>(new Set());
   /** Bumped to forget a look still in flight when the walk is closed or redone. */
   const lookToken = useRef(0);
+  /** "Lo que vi", while it is up. */
+  const [overview, setOverview] = useState<Overview | null>(null);
+  /** Each space's labels, kept for its card once the overview has closed. */
+  const [seenLabels, setSeenLabels] = useState<Record<string, SeenTag[]>>({});
   /** The root of the walkthrough, scrolled back into view when the camera closes. */
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   const current = steps[index];
   /** An open walk adds spaces as it goes; a replayed "after" pass walks a fixed plan. */
   const openWalk = !fixedPlan?.length;
+  /** "Lo que vi" is up in front of the close-up it belongs to. */
+  const overviewOpen = overview !== null && stage === 'guiding' && current?.id === overview.stepId;
+  const overviewOpenRef = useRef(false);
+  overviewOpenRef.current = overviewOpen;
+
+  // The labels belong to the moment before a room's first close-up: gone once
+  // the walk is anywhere else — closed, redone, gone back, moved on.
+  useEffect(() => {
+    if (!overview || stage === 'looking') return;
+    if (stage !== 'guiding' || current?.id !== overview.stepId) setOverview(null);
+  }, [overview, stage, current?.id]);
+
+  /** The room's card: one line over the camera, never a block that hides it. */
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  // …so the close-up being filmed is kept in view as the line fills.
+  useEffect(() => {
+    const card = cardRef.current;
+    const now = card?.querySelector<HTMLElement>('[data-state="now"]');
+    if (!card || !now) return;
+    card.scrollLeft = Math.max(0, now.offsetLeft - card.clientWidth / 2 + now.clientWidth / 2);
+  }, [current?.id, stage, overview]);
 
   /**
    * What asynchronous continuations read: a look that comes back after ten
@@ -763,7 +934,7 @@ export function GuidedCapture({
       spaceLabel: string,
       frames: string[],
       signal?: AbortSignal,
-    ): Promise<{ objects: SeenLite[]; mismatch: boolean } | null> => {
+    ): Promise<{ objects: SeenLite[]; mismatch: boolean; tags: SeenTag[] } | null> => {
       if (frames.length === 0) return null;
       try {
         const res = await fetch('/api/vision/scout', {
@@ -777,6 +948,7 @@ export function GuidedCapture({
           remark?: string | null;
           mismatch?: { saw: RoomType | 'none' };
           objects?: SeenLite[];
+          tags?: unknown[];
           scouted?: boolean;
         }>(res);
         // Not the room asked for: no questions and no remark about it — only
@@ -785,7 +957,7 @@ export function GuidedCapture({
         if (data?.mismatch?.saw) {
           const saw = data.mismatch.saw;
           setMismatch((prev) => ({ ...prev, [spaceKey]: saw }));
-          return { objects: [], mismatch: true };
+          return { objects: [], mismatch: true, tags: [] };
         }
         // A re-filmed space that is now the right room clears the notice.
         setMismatch((prev) => {
@@ -808,7 +980,9 @@ export function GuidedCapture({
         const objects = Array.isArray(data.objects)
           ? data.objects.filter((o) => typeof o?.name === 'string' && typeof o?.confidence === 'number')
           : [];
-        return { objects, mismatch: false };
+        const tags = Array.isArray(data.tags) ? data.tags.filter(isTag) : [];
+        setSeenLabels((prev) => ({ ...prev, [spaceKey]: tags }));
+        return { objects, mismatch: false, tags };
       } catch {
         // Deliberately silent — see above.
         return null;
@@ -946,6 +1120,15 @@ export function GuidedCapture({
           const next = [...list.slice(0, at + 1), ...guided, ...list.slice(at + 1).filter((s) => s.spaceKey !== pan.spaceKey)];
           latest.current = { ...latest.current, steps: next };
           setSteps(next);
+          // What it recognised, where it saw it, before the first close-up.
+          // The walk waits on it until the person starts; what it saw is on
+          // the screen, not read out. Nothing to pin (a model that puts
+          // everything in the middle — see seenTags): straight on.
+          if (guided.length > 0 && pinnable(seen.tags, frames.length).length > 0) {
+            setOverview({ spaceKey: pan.spaceKey, stepId: guided[0].id, frames, first: seenObjectsFor(guided[0]) });
+            repeatRef.current = () => talk(SAY_CHOOSE[langRef.current].seen);
+            talk(SAY_CHOOSE[langRef.current].seen);
+          }
         }
       }
       proceed(at + 1, pan);
@@ -1343,7 +1526,9 @@ export function GuidedCapture({
    * "listo". Time passing alone moves nothing on (see REMIND_MS).
    */
   useEffect(() => {
-    if (stage !== 'guiding' || !current || paused) return;
+    // "Lo que vi" is up: this close-up has not been asked for yet. Somebody
+    // reading the labels holds the phone still, and a still phone shoots.
+    if (stage !== 'guiding' || !current || paused || overviewOpen) return;
 
     // A remark about the room just left opens this instruction, and the step
     // waits for it: a sweep must not start while the bot is still talking
@@ -1573,13 +1758,19 @@ export function GuidedCapture({
       sweepStopRef.current = null;
       if (torchOn) void setTorch(false);
     };
-  }, [stage, current, paused, grabFrame, grabSignature, grabGray, grabCheckFrame, torchAvailable, setTorch, talk]);
+  }, [stage, current, paused, overviewOpen, grabFrame, grabSignature, grabGray, grabCheckFrame, torchAvailable, setTorch, talk]);
 
   /**
-   * The big button, and "listo": starts a sweep waiting at the doorway, ends
-   * one under way, or takes the close-up.
+   * The big button, and "listo": puts "Lo que vi" away, starts a sweep waiting
+   * at the doorway, ends one under way, or takes the close-up.
    */
   const primaryAction = () => {
+    // With the room's labels up, the first press only starts the close-ups:
+    // whatever the camera faces now is the doorway, not the sink.
+    if (overviewOpenRef.current) {
+      setOverview(null);
+      return;
+    }
     if (current?.mode === 'pan') {
       if (sweepStartRef.current) {
         sweepStartRef.current();
@@ -1687,8 +1878,12 @@ export function GuidedCapture({
       const words = text.split(' ');
       setMissed(false);
       if (commands.repeat.some((w) => (w.includes(' ') ? text.includes(w) : words.includes(w)))) repeatRef.current();
-      else if (commands.skip.some((w) => text.includes(w))) advanceRef.current('skip');
-      else if (commands.capture.some((w) => words.includes(w))) primaryRef.current();
+      else if (commands.skip.some((w) => text.includes(w))) {
+        // With "Lo que vi" up, "saltar" puts it away: the close-up it would
+        // skip has not been asked for yet.
+        if (overviewOpenRef.current) setOverview(null);
+        else advanceRef.current('skip');
+      } else if (commands.capture.some((w) => words.includes(w))) primaryRef.current();
       else setMissed(true);
     };
 
@@ -2162,6 +2357,11 @@ export function GuidedCapture({
         return null;
       case 'skip':
         if (Date.now() - stepStartedAt.current < LEAD_IN_MS) return 'The step just changed. Wait for the person.';
+        // The same as a spoken "saltar": the labels go, the close-up stays.
+        if (overviewOpenRef.current) {
+          setOverview(null);
+          return null;
+        }
         advanceRef.current('skip');
         return null;
       case 'answer':
@@ -2349,6 +2549,34 @@ export function GuidedCapture({
     // "2 de 4" in the bathroom says where somebody is better than "9 de 23".
     const ofSpace = current ? steps.filter((s) => s.spaceKey === current.spaceKey) : [];
     const atInSpace = current ? ofSpace.findIndex((s) => s.id === current.id) : -1;
+    // The room's card, filling in as its close-ups are taken: what each was
+    // about once it has been reached, and "—" before. Only for a room whose
+    // first look named what it saw, placed or not; any other room looks as it
+    // always did.
+    const spaceLabels = current ? seenLabels[current.spaceKey] : undefined;
+    const overviewTags = overview ? pinnable(seenLabels[overview.spaceKey] ?? [], overview.frames.length) : [];
+    const cardRows =
+      current && current.mode !== 'pan' && spaceLabels?.length
+        ? ofSpace
+            .filter((s) => s.mode !== 'pan')
+            .map((s) => {
+              const done = shots.some((shot) => shot.step.id === s.id);
+              const passed = steps.findIndex((x) => x.id === s.id) < index;
+              const state: 'done' | 'now' | 'skipped' | 'next' = done
+                ? 'done'
+                : s.id === current.id
+                  ? 'now'
+                  : passed
+                    ? 'skipped'
+                    : 'next';
+              const about = seenObjectsFor(s);
+              const detail =
+                state === 'done' || state === 'now'
+                  ? spaceLabels.find((t) => about.includes(t.name) && t.detail)?.detail
+                  : undefined;
+              return { id: s.id, title: wordsFor(s, lang).title, state, detail };
+            })
+        : [];
     const fitting = new Set(chooserKinds);
     const filmed = filmedSpaces;
     /* The camera fills the phone from the moment it opens, like the phone's
@@ -2367,6 +2595,31 @@ export function GuidedCapture({
       >
         <div className="relative min-h-0 flex-1 overflow-hidden">
           <video ref={videoRef} playsInline muted className="absolute inset-0 h-full w-full object-cover" />
+
+          {overviewOpen && overview && (
+            <SeenOverview
+              frames={overview.frames}
+              tags={overviewTags}
+              first={overview.first}
+              here={copy.seenHere}
+              hint={copy.seenHint}
+            />
+          )}
+
+          {/* Held still in front of a close-up: the frame it is looking at, the
+              way the phone's own scanner draws one. Only a drawing — what takes
+              the shot is still the person holding still, or "listo". */}
+          {stage === 'guiding' && current && current.mode !== 'pan' && !overviewOpen && watching === 'settling' && words && (
+            <div className="pointer-events-none absolute inset-x-[10%] bottom-[22%] top-[42%]" data-testid="scanning">
+              <span aria-hidden className="absolute left-0 top-0 h-7 w-7 rounded-tl-lg border-l-[3px] border-t-[3px] border-emerald-400" />
+              <span aria-hidden className="absolute right-0 top-0 h-7 w-7 rounded-tr-lg border-r-[3px] border-t-[3px] border-emerald-400" />
+              <span aria-hidden className="absolute bottom-0 left-0 h-7 w-7 rounded-bl-lg border-b-[3px] border-l-[3px] border-emerald-400" />
+              <span aria-hidden className="absolute bottom-0 right-0 h-7 w-7 rounded-br-lg border-b-[3px] border-r-[3px] border-emerald-400" />
+              <span className="absolute -bottom-10 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full border border-emerald-400 bg-emerald-950/80 px-3 py-1 text-sm font-semibold text-white">
+                {words.title} · {copy.scanning}
+              </span>
+            </div>
+          )}
 
           <div className="absolute inset-x-0 top-0 bg-gradient-to-b from-black/85 via-black/50 to-transparent px-4 pb-10 pt-[max(0.75rem,env(safe-area-inset-top))]">
             <div className="flex items-center justify-between gap-3">
@@ -2403,7 +2656,22 @@ export function GuidedCapture({
                 {liveDropped === 'dropped' ? copy.liveDropped : copy.liveUnavailable}
               </p>
             )}
-            {stage !== 'choose' && stage !== 'hello' && words && (
+            {overviewOpen && words && (
+              <>
+                <p className="mt-3 text-xs font-medium uppercase tracking-wide text-white/70">
+                  {copy.seenCounter(words.spaceLabel)}
+                </p>
+                <p className="mt-1 text-xl font-semibold leading-snug">{copy.seenTitle}</p>
+                <p
+                  className="mt-2 inline-flex items-center gap-2 rounded-full border border-white/15 bg-slate-900/75 px-3 py-1 text-sm"
+                  data-testid="seen-count"
+                >
+                  <span aria-hidden className="h-2 w-2 rounded-full bg-emerald-400" />
+                  {copy.seenCount(words.spaceLabel, overviewTags.length)}
+                </p>
+              </>
+            )}
+            {!overviewOpen && stage !== 'choose' && stage !== 'hello' && words && (
               <>
                 <p className="mt-3 text-xs font-medium uppercase tracking-wide text-white/70">
                   {copy.stepCounter(words.spaceLabel, atInSpace + 1, ofSpace.length)}
@@ -2431,13 +2699,45 @@ export function GuidedCapture({
                     <AlertTriangle className="h-4 w-4" /> {notice}
                   </p>
                 )}
+                {stage === 'guiding' && cardRows.length > 0 && (
+                  <div
+                    ref={cardRef}
+                    className="relative -mx-4 mt-2 flex gap-1.5 overflow-x-auto px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                    data-testid="room-card"
+                    aria-label={copy.cardSeen}
+                  >
+                    {cardRows.map((row) => (
+                      <span
+                        key={row.id}
+                        data-state={row.state}
+                        className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs ${
+                          row.state === 'done'
+                            ? 'bg-emerald-500/25 text-emerald-50'
+                            : row.state === 'now'
+                              ? 'bg-amber-400/25 font-semibold text-white ring-1 ring-amber-300'
+                              : row.state === 'skipped'
+                                ? 'bg-white/5 text-white/40'
+                                : 'bg-white/10 text-white/60'
+                        }`}
+                      >
+                        {row.state === 'done' ? (
+                          <Check className="h-3 w-3" />
+                        ) : (
+                          <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${row.state === 'now' ? 'bg-amber-300' : 'bg-white/40'}`} />
+                        )}
+                        {row.title}
+                        {row.detail && <span className="text-amber-200">· {row.detail}</span>}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </>
             )}
           </div>
 
           {/* What the app is doing right now. Without this the camera looks
               frozen while it waits, and people start pressing things. */}
-          {(stage === 'guiding' || stage === 'looking') && (
+          {(stage === 'guiding' || stage === 'looking') && !overviewOpen && (
             <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/80 to-transparent p-3">
               <span
                 className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-white ${
@@ -2689,7 +2989,20 @@ export function GuidedCapture({
             detection has one honest failure mode — a phone held perfectly
             still from the start never changes enough to trigger it — and
             because a browser with no speech engine leaves nothing else. */}
-        {stage === 'guiding' && (
+        {/* "Lo que vi": one way on, the same as "listo". No skipping from here —
+            the close-up it would skip has not been asked for yet. */}
+        {stage === 'guiding' && overviewOpen && (
+          <div className="bg-black px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
+            <button
+              type="button"
+              onClick={primaryAction}
+              className="inline-flex min-h-[56px] w-full items-center justify-center gap-2 rounded-xl bg-brand-600 text-base font-semibold text-white"
+            >
+              {copy.seenStart} <ChevronRight className="h-5 w-5" />
+            </button>
+          </div>
+        )}
+        {stage === 'guiding' && !overviewOpen && (
           <div className="space-y-1 bg-black px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
             {error && <p className="text-sm text-red-400">{error}</p>}
             <div className="flex gap-2">

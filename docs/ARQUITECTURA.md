@@ -283,6 +283,7 @@ pasos que obligan a abrir la puerta.
 | Cotización → resultado: la pregunta al cliente y su enlace firmado | `app/opinion/[id]/page.tsx`, `components/reports/FeedbackForm.tsx`, `lib/reports/link.ts` |
 | Conteo de la nevera abierta: se guarda, no se cobra | `lib/vision/fridge.ts` |
 | Platos: qué es una pieza (la regla para la IA y para quien cuenta a mano) | `lib/vision/tidying.ts` (`DISHES_RULE`), `docs/ANOTACION.md` |
+| «Lo que vi»: lo que reconoció la mirada rápida, con su etiqueta en su sitio, sin precio ni marcas. Solo sale si el modelo sabe situar las cosas (hoy gpt-6.3-astra; GPT-4o las pone todas en el centro); la tarjeta del cuarto sale siempre | `lib/vision/tags.ts`, `lib/vision/scout.ts`, `components/capture/GuidedCapture.tsx` (`SeenOverview`) |
 | «Platos» en el cronómetro, y por qué sin un sí no cuentan en el cuarto | `lib/workers/job.ts`, `lib/workers/pace.ts` (`outsideRoomPrediction`) |
 | Codificación de fotogramas | `lib/vision/frames.ts` |
 | Prompt y llamada al VLM | `lib/vision/analyzer.ts` |

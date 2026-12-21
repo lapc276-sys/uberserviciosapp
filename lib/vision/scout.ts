@@ -58,6 +58,8 @@ Count what you see. Ten cabinet doors is cabinet:10. Do not list an object becau
 
 The frames are numbered in the order the phone moved. For each object, also say "frame": the number of the frame where it is clearest. When the person swept the room, that is where it sits along the sweep; it is used to guide them from one thing to the next in a single direction, so give the frame you actually see it in.
 
+And say where the object's centre is in that frame, as "x" (0 = left edge, 1 = right edge) and "y" (0 = top, 1 = bottom). A small label is drawn there for the person filming, so give the place you actually see it; if you cannot place it, leave "x" and "y" out.
+
 For each object, also rate how dirty THAT object looks, as "dirt": 0 = clean, 1 = a little (light dust, a few marks), 2 = dirty (visible grease, stains or buildup), 3 = very dirty. When it is 1 or more, name the main problem as "issue", using exactly one of: ${ISSUES.join(', ')}. If you cannot see the object well enough to judge, leave "dirt" out.
 
 Also rate clutter 0-100: how much is out of place and would have to be moved before cleaning could start. 0 is clear surfaces, 100 is unusable.
@@ -70,13 +72,17 @@ And count, roughly, three things you can see:
 ${damagePromptSection()}
 
 Respond ONLY with JSON:
-{"scene":"kitchen","sceneConfidence":0.0-1.0,"objects":[{"name":"oven","count":1,"confidence":0.0-1.0,"frame":1,"dirt":0,"issue":"grease"}],"clutter":0,"tidying":{"toClear":0,"elsewhere":0,"dishes":0},"damage":[{"kind":"cabinet","confidence":0.0-1.0}]}`;
+{"scene":"kitchen","sceneConfidence":0.0-1.0,"objects":[{"name":"oven","count":1,"confidence":0.0-1.0,"frame":1,"x":0.0-1.0,"y":0.0-1.0,"dirt":0,"issue":"grease"}],"clutter":0,"tidying":{"toClear":0,"elsewhere":0,"dishes":0},"damage":[{"kind":"cabinet","confidence":0.0-1.0}]}`;
 
 /** What the frames show, by the model's account, before any object is listed. */
 export type Scene = RoomType | 'none' | 'unclear';
 
-/** An object, and the frame of the sweep it is clearest in (1 = where the sweep began). */
-export type SeenObject = DetectedObject & { frame?: number };
+/**
+ * An object, the frame of the sweep it is clearest in (1 = where the sweep
+ * began) and, when the model could place it, where it sits in that frame
+ * (0–1 from the left and from the top) — where its label is drawn.
+ */
+export type SeenObject = DetectedObject & { frame?: number; x?: number; y?: number };
 
 export interface ScoutResult {
   /** "none" for a car or a street; "unclear" when it could not tell. */
@@ -144,6 +150,12 @@ function coerceScene(value: unknown): Scene {
   return (ROOM_TYPES as readonly string[]).includes(s) && s !== 'other' ? (s as RoomType) : 'unclear';
 }
 
+/** A coordinate from 0 to 1, or null. Out of range is not clamped: it is a model placing something off the frame. */
+function unit(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) return null;
+  return Math.round(value * 1000) / 1000;
+}
+
 export function coerceScout(parsed: unknown, frameCount = MAX_SCOUT_FRAMES): ScoutResult {
   const raw = parsed as {
     scene?: unknown;
@@ -171,11 +183,16 @@ export function coerceScout(parsed: unknown, frameCount = MAX_SCOUT_FRAMES): Sco
           // position the model made up would send somebody back and forth.
           const frame = Number(o.frame);
           const at = Number.isInteger(frame) && frame >= 1 && frame <= frameCount ? frame : undefined;
+          // A place in that frame, or nothing: both coordinates, each from 0 to
+          // 1. Half a position would pin the label to an edge it is not at.
+          const x = unit(o.x);
+          const y = unit(o.y);
           return {
             name: String(o.name).trim().toLowerCase(),
             count: Math.max(1, Math.min(Number(o.count) || 1, 20)),
             confidence: Math.max(0, Math.min(Number(o.confidence) || 0.5, 1)),
             ...(at ? { frame: at } : {}),
+            ...(at !== undefined && x !== null && y !== null ? { x, y } : {}),
           };
         })
         // A name outside the catalogue prices at zero and would produce a
@@ -231,7 +248,9 @@ export async function scoutRoom(
   // The same model as the final analysis, asked the way its family takes it
   // (models.ts). An empty setting falls back too, rather than asking for "".
   const model = process.env.OPENAI_VISION_MODEL?.trim() || 'gpt-4o';
-  const sampling = samplingFor(model, { temperature: 0.1, maxTokens: 800 });
+  // 1000, not 800, since each object also carries where it is: a reply cut off
+  // mid-list is no reply at all, and the room falls back to the fixed script.
+  const sampling = samplingFor(model, { temperature: 0.1, maxTokens: 1000 });
 
   try {
     const res = await fetch('https://api.openai.com/v1/chat/completions', {

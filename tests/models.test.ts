@@ -102,12 +102,13 @@ test('the room scan follows the same model, asked the same way', async () => {
   const classic = await withModel('gpt-4o', SCENE, () => scoutRoom([jpeg()], 'kitchen'));
   assert.equal(classic.sent[0].model, 'gpt-4o');
   assert.equal(classic.sent[0].temperature, 0.1);
-  assert.equal(classic.sent[0].max_tokens, 800);
+  // 1000 since each object also says where it is (scout.ts).
+  assert.equal(classic.sent[0].max_tokens, 1000);
 
   const astra = await withModel('gpt-6.3-astra', SCENE, () => scoutRoom([jpeg()], 'kitchen'));
   assert.equal(astra.sent[0].model, 'gpt-6.3-astra');
   assert.equal('temperature' in astra.sent[0], false);
-  assert.equal(astra.sent[0].max_completion_tokens, 800 + REASONING_HEADROOM_TOKENS);
+  assert.equal(astra.sent[0].max_completion_tokens, 1000 + REASONING_HEADROOM_TOKENS);
 
   // An empty setting is GPT-4o, not a request for a model called "".
   const blank = await withModel('  ', SCENE, () => scoutRoom([jpeg()], 'kitchen'));

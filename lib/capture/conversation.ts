@@ -183,7 +183,15 @@ export const SAY_WAIT: Record<Lang, { atDoor: string; go: string; remind: string
  */
 export const SAY_CHOOSE: Record<
   Lang,
-  { askName: string; greet: (name: string | null) => string; next: string; more: string; looking: string }
+  {
+    askName: string;
+    greet: (name: string | null) => string;
+    next: string;
+    more: string;
+    looking: string;
+    /** As the room's labels come up: what it saw is on the screen, not said. */
+    seen: string;
+  }
 > = {
   es: {
     askName: '¡Hola! Antes de empezar, ¿cómo te llamas?',
@@ -193,6 +201,7 @@ export const SAY_CHOOSE: Record<
     /** Opened again from the review, for a space that was left out. */
     more: '¿Qué espacio falta?',
     looking: 'Déjame ver qué hay.',
+    seen: 'Esto es lo que vi.',
   },
   en: {
     askName: 'Hi! Before we start, what is your name?',
@@ -202,6 +211,7 @@ export const SAY_CHOOSE: Record<
     next: 'We are finished here. Where do we go now?',
     more: 'Which space is missing?',
     looking: 'Let me see what is here.',
+    seen: 'Here is what I saw.',
   },
 };
 

@@ -56,6 +56,30 @@ const BATHROOM = {
 };
 
 /**
+ * The same bathroom, with where the look saw each thing — what the route
+ * sends once the model gives places (lib/vision/tags.ts).
+ */
+const BATHROOM_PLACED = {
+  ...BATHROOM,
+  tags: [
+    { name: 'mirror', label: 'Espejo', frame: 1, x: 0.3, y: 0.35 },
+    { name: 'toilet', label: 'Inodoro', detail: 'manchas', frame: 2, x: 0.6, y: 0.7 },
+  ],
+};
+
+/**
+ * The same bathroom as the route sends it when the model's places are not
+ * believable (GPT-4o put everything in the middle): named, pinned nowhere.
+ */
+const BATHROOM_UNPLACED = {
+  ...BATHROOM,
+  tags: [
+    { name: 'toilet', label: 'Inodoro', detail: 'manchas' },
+    { name: 'mirror', label: 'Espejo' },
+  ],
+};
+
+/**
  * Does one step. A sweep waits at the doorway: started, then ended a moment
  * in; a close-up is taken with "Siguiente".
  */
@@ -332,4 +356,81 @@ test('the camera is at the top of the home page, and opens the walkthrough strai
   const camera = await page.getByRole('button', { name: /Usa la cámara/ }).boundingBox();
   const rooms = await page.getByText('Habitaciones', { exact: true }).boundingBox();
   expect(camera!.y).toBeLessThan(rooms!.y);
+});
+
+test('what the look saw is pinned on the sweep, and "listo" there starts the close-ups instead of shooting', async ({ page }) => {
+  // Owner's request, 21 dec 2026: labels in place, like a video of a model
+  // tagging every watch on a flea-market table — without its prices.
+  test.setTimeout(180_000);
+  await fakeSpeech(page);
+  await interceptAnalyze(page);
+  await stubScout(page, BATHROOM_PLACED);
+  const say = (text: string) => page.evaluate((t) => (window as unknown as { __say: (s: string) => void }).__say(t), text);
+  const spoken = () => page.evaluate(() => [...(window as unknown as { __spoken: string[] }).__spoken]);
+
+  await page.goto('/quote/video', { waitUntil: 'domcontentloaded' });
+  await startWalk(page);
+  await choose(page, 'Baño');
+  // A sweep long enough to keep more than one frame: the toilet is on the second.
+  await expect(page.getByText('Desde la puerta, haz un paneo lento de todo el baño.', { exact: true })).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: 'Empezar el paneo' }).click();
+  await page.waitForTimeout(4000);
+  await page.getByRole('button', { name: /^Siguiente/ }).click();
+
+  // "Lo que vi": the sweep, each thing where it was seen, a ring on the first to film.
+  const overview = page.getByTestId('seen-overview');
+  await expect(overview).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('seen-count')).toContainText('Baño · 2 cosas vistas');
+  await expect(overview.getByTestId('seen-tag')).toHaveCount(2);
+  await expect(overview.getByTestId('seen-tag').filter({ hasText: 'Inodoro' })).toContainText('manchas');
+  await expect(overview.getByTestId('seen-here')).toHaveText('Empezamos aquí');
+  // No price and no minutes on any label: the price comes once, at the end.
+  await expect(overview).not.toContainText(/\$|\bmin\b|minutos/);
+  await expect.poll(spoken).toContainEqual(expect.stringContaining('Esto es lo que vi.'));
+
+  // It waits for the person, however still the phone is held.
+  await page.waitForTimeout(3000);
+  await expect(overview).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Siguiente/ })).toHaveCount(0);
+
+  // "Listo" here starts the close-ups. It does not photograph the doorway as
+  // the mirror: the first close-up is current, and nothing is done yet.
+  await say('listo');
+  await expect(overview).toBeHidden({ timeout: 5000 });
+  await expect(page.getByText('Apunta al lavamanos y al espejo.', { exact: true })).toBeVisible();
+  const card = page.getByTestId('room-card');
+  await expect(card.locator('[data-state="now"]')).toContainText('Lavamanos y espejo');
+  await expect(card.locator('[data-state="done"]')).toHaveCount(0);
+  await expect(card.locator('[data-state="next"]')).toHaveCount(2);
+
+  // Taken: the card fills in, and the next row says what the look saw there.
+  await page.waitForTimeout(1500);
+  await page.getByRole('button', { name: /^Siguiente/ }).click();
+  await expect(page.getByText('Enfoca el inodoro de cerca, por dentro y por detrás.', { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(card.locator('[data-state="done"]')).toContainText('Lavamanos y espejo');
+  await expect(card.locator('[data-state="now"]')).toContainText('Inodoro');
+  await expect(card.locator('[data-state="now"]')).toContainText('manchas');
+});
+
+test('with nowhere to pin them, "Lo que vi" does not open, and the room card still says what was seen', async ({ page }) => {
+  test.setTimeout(180_000);
+  await interceptAnalyze(page);
+  await stubScout(page, BATHROOM_UNPLACED);
+
+  await page.goto('/quote/video', { waitUntil: 'domcontentloaded' });
+  await startWalk(page);
+  await choose(page, 'Baño');
+  await next(page, 'Desde la puerta, haz un paneo lento de todo el baño.');
+
+  // Straight to the first close-up: labels piled in the middle of the photo
+  // would say nothing.
+  await expect(page.getByText('Apunta al lavamanos y al espejo.', { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('seen-overview')).toHaveCount(0);
+
+  await next(page, 'Apunta al lavamanos y al espejo.');
+  await expect(page.getByText('Enfoca el inodoro de cerca, por dentro y por detrás.', { exact: true })).toBeVisible({ timeout: 20_000 });
+  const card = page.getByTestId('room-card');
+  await expect(card.locator('[data-state="done"]')).toContainText('Lavamanos y espejo');
+  await expect(card.locator('[data-state="now"]')).toContainText('Inodoro');
+  await expect(card.locator('[data-state="now"]')).toContainText('manchas');
 });

@@ -123,6 +123,11 @@ export function objectNoun(name: string, room: RoomType, lang: Lang): string | n
   return nounFor(name, room, lang);
 }
 
+/** "grasa" / "grease": the same seven words the remark uses, for the labels on the sweep. */
+export function issueWord(issue: Issue, lang: Lang): string {
+  return ISSUE_WORDS[issue][lang];
+}
+
 function nounFor(name: string, room: RoomType, lang: Lang): string | null {
   const entry = NOUN[name];
   if (!entry) return null;

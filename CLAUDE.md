@@ -762,6 +762,61 @@ Se dice una vez por cuarto, al salir: antes de su primera pregunta, o al
 principio de la siguiente instrucción, y en ese caso el paso **espera** a que
 termine de hablar antes de empezar el paneo.
 
+### El recorrido enseña lo que vio, en su sitio
+
+Pedido del dueño (21 dic 2026), después de un video de un modelo que
+etiquetaba cada reloj de un mercadillo. Todo es pantalla: no cambia el precio
+ni lo que se filma.
+
+- **«Lo que vi».** Después del paneo salen las fotos del barrido con una
+  etiqueta donde la mirada rápida vio cada cosa ("Campana · grasa", "Fregadero
+  · 24 piezas"), y un círculo en lo primero que hay que filmar, en el orden del
+  barrido. El modelo da el nombre del catálogo, la foto y el sitio (`x`, `y`,
+  de 0 a 1). Las palabras salen de tablas (`lib/vision/tags.ts`), igual que el
+  comentario del cuarto.
+- **Las 97 cosas del catálogo tienen etiqueta**, no solo las 40 que el
+  comentario puede decir en voz alta: lo que la IA reconoce, se ve. Hay test.
+- **Sin precio, sin minutos y sin marcas.** El precio sale una vez, al final,
+  del análisis completo. Una etiqueta con "+14 min" sería un segundo precio que
+  el de verdad contradice, y la marca sería cobrar por lo que costó la cosa.
+- **Solo lo que el recorrido se atrevería a pedir**: confianza ≥ 0,4, el mismo
+  corte que `GUIDE_AT_CONFIDENCE`. La palabra de suciedad, solo desde "sucio"
+  (2 de 3). Como mucho 7 etiquetas por foto, las de más trabajo; dos en el
+  mismo punto, se queda la de más trabajo. Algo que el modelo no supo situar no
+  se pone sobre la foto, pero sale en la tarjeta del cuarto y sigue en el
+  precio.
+- **El sitio solo lo da un modelo que sabe situar.** Probado el 21 dic con tres
+  fotos de una cocina:
+  - GPT-4o puso todo en el centro (0,5; 0,5). Cuando el prompt traía un
+    ejemplo con números, copió esos números. Por eso el ejemplo dice
+    `0.0-1.0`, sin números.
+  - gpt-6.3-astra puso los fuegos, la puerta del horno y el cajón donde están,
+    igual en dos pasadas.
+  - `seenTags` no pone ninguna etiqueta en la foto si todos los sitios son el
+    mismo punto. Con GPT-4o, el de producción hoy, «Lo que vi» no sale; la
+    tarjeta del cuarto sí, porque solo necesita los nombres.
+  - Con Astra la mirada rápida tarda unos 4,7 s en vez de 1,5–2,5: cabe en los
+    12 s de espera, pero se nota. Cambiar de modelo es `OPENAI_VISION_MODEL`,
+    con `scripts/vision-check.ts` antes (sección *Cada precio guarda con qué se
+    hizo*).
+- **«Lo que vi» espera a la persona, y mientras está, el primer plano no
+  mira.** Quien lee las etiquetas sostiene el teléfono quieto, y un teléfono
+  quieto dispara: habría fotografiado la puerta como si fuera el fregadero.
+  «Empezar», «listo» y la voz en vivo lo cierran con la misma función
+  (`primaryAction`). «Saltar» también lo cierra, sin saltar el primer plano,
+  que todavía no se ha pedido. Hay test.
+- **El recuadro verde** sale cuando el teléfono se queda quieto delante de un
+  primer plano. Es solo un dibujo: lo que dispara sigue siendo la persona quieta
+  o «listo».
+- **La tarjeta del cuarto es un renglón**: lo hecho (✓ y lo que se vio), lo
+  actual y lo que falta. En la maqueta era un bloque, y en un teléfono tapaba un
+  tercio de la cámara.
+- **Falta que las etiquetas sigan a la cámara en vivo.** La idea es que la nube
+  reconozca (todo el catálogo) y el teléfono solo siga el sitio, sin saber qué
+  es. Un detector dentro del teléfono solo conoce lo común (nevera, horno,
+  inodoro), no la campana ni la ducha. La batería no es el problema en un
+  recorrido de 2 a 4 minutos (el dueño).
+
 ### El archivo de fotogramas viene apagado
 
 `VISION_ARCHIVE_MODE=off` por defecto. Guardar fotos del interior de casas
@@ -1153,7 +1208,10 @@ elige por dónde empezar y a dónde ir después hasta «Ya es todo» (también p
 voz, con un reconocedor falso), que un segundo baño es "Baño 2", que un espacio
 olvidado se añade desde la revisión, que un cuarto se guía solo por lo que se
 vio y en el orden del barrido, que la cámara cabe en la pantalla sin hacer
-scroll y que el botón de la cámara está arriba. Los specs recorren la casa con
+scroll y que el botón de la cámara está arriba. También que «Lo que vi» pone
+las etiquetas sin precio, espera a la persona, y que «listo» ahí empieza los
+primeros planos en vez de fotografiar la puerta; y que sin sitios creíbles no
+se abre y la tarjeta del cuarto sigue diciendo lo que se vio. Los specs recorren la casa con
 `tests/helpers/walk.ts`: si cambia el texto de un botón del recorrido, se
 cambia ahí una vez.
 `live.spec.ts` hace de modelo de voz con una línea falsa

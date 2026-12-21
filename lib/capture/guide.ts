@@ -1085,6 +1085,15 @@ export function stepsFromSeen(
   }));
 }
 
+/**
+ * The catalogue objects a close-up built from the first look is about, so its
+ * row on the room's card can say what was seen there ("grasa"). Empty for a
+ * fixed-script step and for the floor.
+ */
+export function seenObjectsFor(step: Pick<CaptureStep, 'spaceKey' | 'title'>): string[] {
+  return SEEN_STEPS[templateKeyOf(step.spaceKey)]?.steps.find((t) => t.title === step.title)?.objects ?? [];
+}
+
 // ── An open walk: rooms as the person reaches them ───────────────────────────
 //
 // Owner's decision, 29 nov 2026 (second round): nobody lists the home before

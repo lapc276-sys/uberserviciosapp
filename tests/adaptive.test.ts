@@ -201,7 +201,7 @@ test('the walk understands a name, and never its own question as one', () => {
 test('nothing said while asking where to go names a room or ends the walk', () => {
   for (const lang of ['es', 'en'] as const) {
     const say = SAY_CHOOSE[lang];
-    const lines = [say.askName, say.greet(null), say.greet('Ana'), say.next, say.more, say.looking, SAY_CHAT[lang].done];
+    const lines = [say.askName, say.greet(null), say.greet('Ana'), say.next, say.more, say.looking, say.seen, SAY_CHAT[lang].done];
     for (const line of lines) {
       assert.equal(templateFromSpeech(line), null, `${line} would add a room`);
       assert.equal(wantsToFinishWalk(line), false, `${line} would end the walk`);

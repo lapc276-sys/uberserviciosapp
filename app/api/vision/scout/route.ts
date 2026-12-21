@@ -7,6 +7,7 @@ import { validateFrames } from '@/lib/vision/input';
 import { ROOM_TYPES, type RoomType } from '@/lib/vision/types';
 import { rateLimit, clientIp } from '@/lib/rate-limit';
 import { objectNoun, roomRemark } from '@/lib/vision/remarks';
+import { seenTags } from '@/lib/vision/tags';
 import { LANGS } from '@/lib/capture/lang';
 
 /**
@@ -97,6 +98,9 @@ export async function POST(req: Request) {
     clutter: result.soil.clutter,
     // Built from the same scores the questions come from — see remarks.ts.
     remark: roomRemark(roomType as RoomType, result.conditions ?? [], lang),
+    // What it recognised, with where it saw it when the places are believable
+    // — words from tables, never a price or a brand (tags.ts).
+    tags: seenTags(result.objects, result.conditions ?? [], result.tidying, roomType as RoomType, lang),
     scouted: true,
   });
 }

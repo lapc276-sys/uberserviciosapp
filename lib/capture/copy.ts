@@ -62,6 +62,17 @@ export interface CaptureCopy {
   notUnderstood: string;
   /** While the room's first look is being read. */
   looking: string;
+  /** "Lo que vi": the room's sweep with its labels, before the first close-up. */
+  seenCounter: (space: string) => string;
+  seenTitle: string;
+  seenCount: (space: string, n: number) => string;
+  seenHere: string;
+  seenStart: string;
+  seenHint: string;
+  /** Under the frame drawn round a close-up while it is held still. */
+  scanning: string;
+  /** The room's card, filling in as its close-ups are taken. */
+  cardSeen: string;
   /** The greeting, before the first space. */
   nameTitle: string;
   nameHint: string;
@@ -184,6 +195,14 @@ export const COPY: Record<Lang, CaptureCopy> = {
     remindNotice: 'Te espero: apunta y quédate quieto, o di «listo»',
     notUnderstood: 'di «listo», «saltar» o «repite»',
     looking: 'Déjame ver qué hay…',
+    seenCounter: (space) => `${space} · lo que vi`,
+    seenTitle: 'Esto es lo que vi',
+    seenCount: (space, n) => `${space} · ${n} ${n === 1 ? 'cosa vista' : 'cosas vistas'}`,
+    seenHere: 'Empezamos aquí',
+    seenStart: 'Empezar',
+    seenHint: 'Desliza para verlo todo. Toca «Empezar» o di «listo».',
+    scanning: 'mirando…',
+    cardSeen: 'lo que ya vi',
     nameTitle: '¡Hola! ¿Cómo te llamas?',
     nameHint: 'Dímelo o escríbelo.',
     namePlaceholder: 'Tu nombre',
@@ -304,6 +323,14 @@ export const COPY: Record<Lang, CaptureCopy> = {
     remindNotice: 'I’ll wait: point and hold still, or say “ready”',
     notUnderstood: 'say “ready”, “skip” or “repeat”',
     looking: 'Let me see what is here…',
+    seenCounter: (space) => `${space} · what I saw`,
+    seenTitle: 'Here is what I saw',
+    seenCount: (space, n) => `${space} · ${n} ${n === 1 ? 'thing seen' : 'things seen'}`,
+    seenHere: 'We start here',
+    seenStart: 'Start',
+    seenHint: 'Swipe to see it all. Tap “Start” or say “ready”.',
+    scanning: 'looking…',
+    cardSeen: 'what I have seen',
     nameTitle: 'Hi! What is your name?',
     nameHint: 'Tell me or type it.',
     namePlaceholder: 'Your name',
