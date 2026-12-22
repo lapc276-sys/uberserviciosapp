@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server';
 import { bookingsBetween, markReminderSent, type BookingRecord } from '@/lib/data';
-import { sendEmail, reminderEmail, reviewRequestEmail, winbackEmail } from '@/lib/email';
+import { sendEmail, reminderEmail, reviewRequestEmail, winbackEmail, deadlineReminderEmail } from '@/lib/email';
+import { latestSignatures } from '@/lib/bookings/store';
+import { endSentence, freeUntilLabel } from '@/lib/bookings/policy';
+import { manageUrl } from '@/lib/bookings/actions';
 import { sendSms } from '@/lib/sms';
 import { getService } from '@/lib/config/services';
 import { timezoneForCity } from '@/lib/config/cities';
@@ -31,6 +34,9 @@ function utcDateStr(offsetDays: number): string {
 }
 
 // Cron runs hourly, so a ±1h band around each target catches every booking once.
+// Two days before: the reminder that lands while changes are still free, at
+// the same time of day as the cleaning (not at 4 a.m.).
+const REMIND_48H = { min: 47, max: 49 };
 const REMIND_24H = { min: 23, max: 25 };
 const REMIND_2H = { min: 1, max: 3 };
 const REVIEW_AFTER_HOURS = -4; // ~4h after the appointment started
@@ -41,10 +47,13 @@ export async function GET(req: Request) {
 
   const now = new Date();
   // Pull a generous window (UTC dates bracket every market's local date).
-  const candidates = await bookingsBetween(utcDateStr(-10), utcDateStr(2));
+  // Three days out, so the two-day reminder sees every booking it is for.
+  const candidates = await bookingsBetween(utcDateStr(-10), utcDateStr(3));
+  // In the language the customer signed in, with the deadline only if they signed.
+  const signatures = await latestSignatures(candidates.map((b) => b.ref));
   // `suppressed` records marketing sends withheld for opted-out recipients —
   // useful as a compliance signal in production logs.
-  const summary = { remind24: 0, remind2: 0, review: 0, followup: 0, suppressed: 0, scanned: candidates.length };
+  const summary = { remind48: 0, remind24: 0, remind2: 0, review: 0, followup: 0, suppressed: 0, scanned: candidates.length };
 
   for (const b of candidates) {
     const tz = timezoneForCity(b.city);
@@ -55,6 +64,36 @@ export async function GET(req: Request) {
     const serviceName = service?.name ?? 'cleaning';
     const shortName = service?.shortName ?? 'cleaning';
     const active = b.status === 'SCHEDULED' || b.status === 'IN_PROGRESS';
+
+    // Two days before, while changing or cancelling is still free.
+    if (active && !b.remind48Sent && hours >= REMIND_48H.min && hours <= REMIND_48H.max) {
+      const signature = signatures.get(b.ref);
+      const lang = signature?.lang ?? 'en';
+      const freeUntil = signature ? freeUntilLabel(b, lang) : null;
+      const link = manageUrl(b.ref);
+      const { subject, html } = deadlineReminderEmail({
+        lang,
+        name: b.customerName,
+        serviceName,
+        date: b.date,
+        time: b.time,
+        freeUntil,
+        manageUrl: link,
+      });
+      if (b.customerEmail) await sendEmail({ to: b.customerEmail, subject, html });
+      if (b.customerPhone) {
+        const free = freeUntil
+          ? ` ${endSentence(lang === 'es' ? `Puedes cambiar la fecha o cancelar sin cargo hasta el ${freeUntil}` : `Free to change or cancel until ${freeUntil}`)}`
+          : '';
+        const text =
+          lang === 'es'
+            ? `${site.name}: Tu ${shortName} es el ${b.date} a las ${b.time}.${free}${link ? ` ${link}` : ''}`
+            : `${site.name}: Your ${shortName} is on ${b.date} at ${b.time}.${free}${link ? ` ${link}` : ''}`;
+        await sendSms(b.customerPhone, text);
+      }
+      await markReminderSent(b.ref, '48h');
+      summary.remind48++;
+    }
 
     // 24h reminder
     if (active && !b.remind24Sent && hours >= REMIND_24H.min && hours <= REMIND_24H.max) {

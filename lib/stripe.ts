@@ -7,16 +7,37 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
  */
 export const isStripeConfigured = Boolean(process.env.STRIPE_SECRET_KEY);
 
+/** Read when called, not at start-up: the late-fee code is tested with a fake key. */
+export function stripeEnabled(): boolean {
+  return Boolean(process.env.STRIPE_SECRET_KEY);
+}
+
 const API = 'https://api.stripe.com/v1';
 
-async function stripe(path: string, params: Record<string, string>): Promise<any> {
+/**
+ * `idempotencyKey`: Stripe answers a retry with the first result instead of
+ * doing it twice (for 24 hours). Every call that moves money or makes a
+ * customer from a booking passes one derived from the booking ref.
+ */
+async function stripe(path: string, params: Record<string, string>, idempotencyKey?: string): Promise<any> {
   const res = await fetch(`${API}${path}`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`,
       'Content-Type': 'application/x-www-form-urlencoded',
+      ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
     },
     body: new URLSearchParams(params),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(`Stripe ${path} ${res.status}: ${data?.error?.message ?? 'error'}`);
+  return data;
+}
+
+async function stripeGet(path: string, query: Record<string, string> = {}): Promise<any> {
+  const qs = new URLSearchParams(query).toString();
+  const res = await fetch(`${API}${path}${qs ? `?${qs}` : ''}`, {
+    headers: { Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}` },
   });
   const data = await res.json();
   if (!res.ok) throw new Error(`Stripe ${path} ${res.status}: ${data?.error?.message ?? 'error'}`);
@@ -62,6 +83,177 @@ export async function createInvoiceForBooking(p: {
     hostedUrl: finalized.hosted_invoice_url ?? null,
     amount: cents,
   };
+}
+
+// ── The late fee: a card saved at booking, charged only for a late cancel ────
+//
+// Owner's decision (22 dec 2026): the customer saves a card when they sign the
+// cancellation policy (lib/bookings/policy.ts), nothing is charged then, and
+// the fee is charged to it only for a late cancellation or a cleaner who
+// could not get in. No card, or a charge that does not go through: an invoice
+// for the same amount. The card itself never touches this server — Stripe's
+// own page collects it, and only Stripe's ids are kept.
+
+export interface CardSetup {
+  sessionId: string;
+  url: string;
+  customerId: string;
+}
+
+/** Stripe's page to save a card for this booking, in setup mode: it charges nothing. */
+export async function createCardSetupSession(p: {
+  ref: string;
+  email: string;
+  name: string;
+  successUrl: string;
+  cancelUrl: string;
+  lang: 'es' | 'en';
+  /** Shown above Stripe's button: what the card is for, and that nothing is charged now. */
+  note: string;
+}): Promise<CardSetup | null> {
+  if (!stripeEnabled()) return null;
+  const customer = await stripe(
+    '/customers',
+    { email: p.email, name: p.name, 'metadata[ref]': p.ref },
+    `card_customer_${p.ref}`,
+  );
+  const session = await stripe('/checkout/sessions', {
+    mode: 'setup',
+    customer: customer.id,
+    'payment_method_types[0]': 'card',
+    success_url: p.successUrl,
+    cancel_url: p.cancelUrl,
+    locale: p.lang,
+    'metadata[ref]': p.ref,
+    'metadata[kind]': 'late_fee_card',
+    'setup_intent_data[metadata][ref]': p.ref,
+    'setup_intent_data[description]': `Card for the cancellation policy, booking ${p.ref}`,
+    'custom_text[submit][message]': p.note.slice(0, 1200),
+  });
+  if (!session?.url) return null;
+  return { sessionId: session.id, url: session.url, customerId: customer.id };
+}
+
+export interface SavedCardInfo {
+  /** The booking the session was made for (its metadata). */
+  ref: string | null;
+  customerId: string;
+  paymentMethodId: string;
+  /** "visa 4242". */
+  label?: string;
+}
+
+/** The card a finished setup session saved, or null if it did not finish. */
+export async function cardFromSetupSession(sessionId: string): Promise<SavedCardInfo | null> {
+  if (!stripeEnabled() || !/^cs_[A-Za-z0-9_]{1,200}$/.test(sessionId)) return null;
+  const s = await stripeGet(`/checkout/sessions/${sessionId}`, { 'expand[]': 'setup_intent.payment_method' });
+  if (s?.mode !== 'setup' || s.status !== 'complete') return null;
+  const si = s.setup_intent;
+  if (!si || typeof si !== 'object' || si.status !== 'succeeded') return null;
+  const pm = si.payment_method;
+  const paymentMethodId = typeof pm === 'string' ? pm : pm?.id;
+  const customerId =
+    (typeof s.customer === 'string' ? s.customer : s.customer?.id) ?? (typeof si.customer === 'string' ? si.customer : null);
+  if (!paymentMethodId || !customerId) return null;
+  const card = pm && typeof pm === 'object' ? pm.card : null;
+  const label = card?.brand && card?.last4 ? `${card.brand} ${card.last4}` : undefined;
+  return {
+    ref: typeof s.metadata?.ref === 'string' ? s.metadata.ref : null,
+    customerId,
+    paymentMethodId,
+    ...(label ? { label } : {}),
+  };
+}
+
+export type ChargeResult = { ok: true; id: string } | { ok: false; reason: string };
+
+/**
+ * Charges the late fee to the saved card, with the customer away
+ * (off_session). One per booking: the idempotency key is the booking ref, so a
+ * double click or a retry cannot charge twice.
+ */
+export async function chargeLateFee(p: {
+  ref: string;
+  customerId: string;
+  paymentMethodId: string;
+  amountCents: number;
+  description: string;
+}): Promise<ChargeResult | null> {
+  if (!stripeEnabled()) return null;
+  const res = await fetch(`${API}/payment_intents`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'Idempotency-Key': `late_fee_${p.ref}`,
+    },
+    body: new URLSearchParams({
+      amount: String(p.amountCents),
+      currency: 'usd',
+      customer: p.customerId,
+      payment_method: p.paymentMethodId,
+      off_session: 'true',
+      confirm: 'true',
+      description: p.description,
+      'metadata[ref]': p.ref,
+      'metadata[kind]': 'late_fee',
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  // `processing` is rare for cards and ends in success or a webhook; never
+  // invoice on top of a charge that may still go through.
+  if (res.ok && (data?.status === 'succeeded' || data?.status === 'processing')) return { ok: true, id: data.id };
+  const err = data?.error;
+  return { ok: false, reason: String(err?.decline_code || err?.code || data?.status || `http_${res.status}`) };
+}
+
+/**
+ * An invoice for the late fee: when there is no card, or the card was
+ * declined. Draft first, then its line, then finalized — a line created
+ * before its invoice is left out of it on recent Stripe API versions.
+ */
+export async function invoiceLateFee(p: {
+  ref: string;
+  email: string;
+  name: string;
+  customerId?: string;
+  amountCents: number;
+  description: string;
+}): Promise<{ id: string; hostedUrl: string | null } | null> {
+  if (!stripeEnabled()) return null;
+  const customerId =
+    p.customerId ??
+    (await stripe('/customers', { email: p.email, name: p.name, 'metadata[ref]': p.ref }, `late_fee_customer_${p.ref}`)).id;
+  const invoice = await stripe(
+    '/invoices',
+    {
+      customer: customerId,
+      collection_method: 'send_invoice',
+      days_until_due: '7',
+      description: p.description,
+      'metadata[ref]': p.ref,
+      'metadata[kind]': 'late_fee',
+    },
+    `late_fee_invoice_${p.ref}`,
+  );
+  await stripe(
+    '/invoiceitems',
+    { customer: customerId, invoice: invoice.id, amount: String(p.amountCents), currency: 'usd', description: p.description },
+    `late_fee_item_${p.ref}`,
+  );
+  const finalized = await stripe(`/invoices/${invoice.id}/finalize`, {}, `late_fee_finalize_${p.ref}`);
+  return { id: finalized.id, hostedUrl: finalized.hosted_invoice_url ?? null };
+}
+
+/**
+ * Voids an open invoice: the booking it was for was cancelled before anybody
+ * paid it. Without this Stripe keeps reminding the customer to pay for a
+ * cleaning that is not going to happen.
+ */
+export async function voidInvoice(invoiceId: string): Promise<boolean> {
+  if (!stripeEnabled() || !/^in_[A-Za-z0-9_]{1,200}$/.test(invoiceId)) return false;
+  const voided = await stripe(`/invoices/${invoiceId}/void`, {}, `void_${invoiceId}`);
+  return voided?.status === 'void';
 }
 
 // ── Connect: paying pros ─────────────────────────────────────────────────────

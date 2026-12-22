@@ -189,6 +189,8 @@ model Booking {
   discount    Int? // USD off the subtotal
 
   // Automation lifecycle flags — guard against double-sends.
+  /** Two days before: the reminder sent while changes are still free. */
+  remind48Sent      Boolean @default(false)
   remind24Sent      Boolean @default(false)
   remind2Sent       Boolean @default(false)
   reviewRequestSent Boolean @default(false)
@@ -1211,4 +1213,68 @@ model QuoteEvent {
   createdAt  DateTime @default(now())
 
   @@index([analysisId, createdAt])
+}
+
+/**
+ * The cancellation policy a customer signed for a booking (owner's decision,
+ * 22 dec 2026), word for word as it was shown, with the fee in cents. Written
+ * once and never edited: a new version of the policy is a new row. The text is
+ * what the customer agreed to, so nothing rebuilds it from the code later.
+ * See lib/bookings/policy.ts.
+ */
+model BookingSignature {
+  id            String   @id @default(cuid())
+  /** Booking.ref. Not a foreign key, like QuoteEvent.analysisId. */
+  bookingRef    String
+  policyVersion String
+  /** es | en: the language the text was shown in. */
+  lang          String
+  text          String
+  /** sha256 of `text`, hex: shows the stored text is the one signed. */
+  textHash      String
+  feeCents      Int?
+  /** The name typed as the signature. */
+  signedName    String
+  ip            String?
+  userAgent     String?
+  createdAt     DateTime @default(now())
+
+  @@index([bookingRef, createdAt])
+}
+
+/**
+ * What happened to a booking after it was signed: date changes, a
+ * cancellation, a cleaner who could not get in, the card saved for the fee
+ * and what was charged. Append-only, like QuoteEvent: nothing is edited, and
+ * the history of who did what stays. See lib/bookings/store.ts.
+ */
+model BookingChange {
+  id             String   @id @default(cuid())
+  /** Booking.ref. */
+  bookingRef     String
+  /**
+   * move | cancel | no_show | card_saved | fee_charged | fee_invoiced |
+   * fee_failed | fee_owed | fee_paid | invoice_voided | refund_due
+   */
+  kind           String
+  /** customer | owner | system */
+  by             String
+  fromDate       String?
+  fromTime       String?
+  toDate         String?
+  toTime         String?
+  /** Hours left before the cleaning when it happened. */
+  hoursBefore    Float?
+  /** Inside the 24 hours. */
+  late           Boolean  @default(false)
+  feeCents       Int?
+  /** The Stripe customer the card belongs to. */
+  stripeCustomer String?
+  /** A Stripe payment method, payment intent or invoice. */
+  stripeRef      String?
+  /** "visa 4242", an invoice link, why a charge failed. */
+  detail         String?
+  createdAt      DateTime @default(now())
+
+  @@index([bookingRef, createdAt])
 }

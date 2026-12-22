@@ -186,7 +186,9 @@ Las cotizaciones de demostración (sin `OPENAI_API_KEY`) salen en la lista pero 
 3. **Developers → API keys** → copia la **Secret key** (`sk_live_…` o `sk_test_…`).
 4. **Developers → Webhooks → Add endpoint**:
    - URL: `https://TU-URL/api/stripe/webhook`
-   - Eventos: `invoice.paid` y `invoice.payment_succeeded`
+   - Eventos: `invoice.paid`, `invoice.payment_succeeded` y
+     `checkout.session.completed`. El último guarda la tarjeta de la política
+     de cancelación aunque el cliente cierre la pestaña antes de volver.
    - Copia el **Signing secret** (`whsec_…`).
 5. En **Replit → Secrets**:
    - `STRIPE_SECRET_KEY` = `sk_…`
@@ -194,6 +196,18 @@ Las cotizaciones de demostración (sin `OPENAI_API_KEY`) salen en la lista pero 
 6. Vuelve a publicar.
 
 ✅ **Resultado:** cada reserva genera una **factura de Stripe** automática; al pagarse se marca PAID en tu panel.
+
+Y la **política de cancelación** empieza a cobrar:
+- al reservar, el cliente guarda una tarjeta en la página de Stripe, sin que
+  se le cobre nada;
+- si cancela con menos de 24 horas, o quien va a limpiar no puede entrar, se le
+  cobra la mitad del precio más bajo de su cotización;
+- si no hay tarjeta, o la tarjeta es rechazada, le llega una factura por esa
+  misma cantidad.
+
+Sin Stripe, el cargo queda anotado como pendiente en `/admin/bookings` para
+cobrarlo a mano. **Antes de cobrar a clientes de verdad, que un abogado lea el
+texto que firman** (`lib/bookings/policy.ts`).
 
 ### 4b. Activar pagos a los pros (Stripe Connect)
 

@@ -5,6 +5,9 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
  *
  *   report-link    the job report, sent to whoever does the job.
  *   feedback-link  "¿Te gustó cómo quedó?", sent to the customer afterwards.
+ *   booking-link   the customer's own booking: sign the cancellation policy,
+ *                  save the card, change the date or cancel. By booking ref,
+ *                  not analysis id.
  *
  * A token per page, not a password: it opens exactly the page it was made
  * for, for that analysis, until it expires, and nothing else. Each purpose
@@ -19,12 +22,18 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
  * than links signed with a key that is in the repo.
  */
 
-export type LinkPurpose = 'report-link' | 'feedback-link';
+export type LinkPurpose = 'report-link' | 'feedback-link' | 'booking-link';
 
 /** How long a team link opens its report. A job is booked days ahead, not months. */
 export const REPORT_LINK_DAYS = 30;
 /** How long the customer can answer. Some answer the next week. */
 export const FEEDBACK_LINK_DAYS = 60;
+/**
+ * How long the customer's booking link opens: past the furthest date the
+ * booking form allows (lib/bookings/policy.ts MAX_MOVE_DAYS), so the link in
+ * the confirmation email still works on the day of a booking made far ahead.
+ */
+export const BOOKING_LINK_DAYS = 400;
 
 const DEV_SECRET = 'dev-insecure-secret-change-me-please-32b';
 
@@ -108,4 +117,18 @@ export function verifyFeedbackToken(id: string, token: string | null | undefined
 
 export function feedbackPath(id: string, token: string): string {
   return `/opinion/${encodeURIComponent(id)}?t=${encodeURIComponent(token)}`;
+}
+
+// ── The customer's booking ──────────────────────────────────────────────────
+
+export function bookingToken(ref: string, now = Date.now(), days = BOOKING_LINK_DAYS): string | null {
+  return signedToken('booking-link', ref, now, days);
+}
+
+export function verifyBookingToken(ref: string, token: string | null | undefined, now = Date.now()): boolean {
+  return verifySignedToken('booking-link', ref, token, now);
+}
+
+export function bookingPath(ref: string, token: string): string {
+  return `/reserva/${encodeURIComponent(ref)}?t=${encodeURIComponent(token)}`;
 }

@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { calculateQuote } from '@/lib/quote';
 import { getService } from '@/lib/config/services';
+import { cleanSignedName, lateFeeCents } from '@/lib/bookings/policy';
+import { clientIp } from '@/lib/rate-limit';
 
 export const runtime = 'nodejs';
 
@@ -20,6 +22,17 @@ const schema = z.object({
   city: z.string().min(2).max(120),
   notes: z.string().max(1000).optional(),
   promoCode: z.string().max(40).optional(),
+  /**
+   * The cancellation policy, signed in the form (owner's decision, 22 dec
+   * 2026; lib/bookings/policy.ts): the typed name, the tick, the language the
+   * text was shown in, and the fee in cents the text said.
+   */
+  signature: z.object({
+    name: z.string().max(200),
+    accepted: z.literal(true),
+    lang: z.enum(['es', 'en']),
+    fee: z.number().int().nonnegative().nullable(),
+  }),
 });
 
 /**
@@ -68,6 +81,22 @@ export async function POST(req: Request) {
     }
   }
 
+  // The signature is checked before anything is saved: a booking is not made
+  // on terms the customer did not see. A fee that differs from the one the
+  // form showed (a promo that applied here and not on the screen) is sent back
+  // to be signed again with the right amount.
+  const signedName = cleanSignedName(data.signature.name);
+  if (!signedName) {
+    return NextResponse.json({ error: 'signature_name', message: 'Type your full name to sign.' }, { status: 422 });
+  }
+  const fee = lateFeeCents(quote?.low ?? null, discount);
+  if (data.signature.fee !== fee) {
+    return NextResponse.json(
+      { error: 'fee_changed', fee, message: 'The cancellation fee changed. Review it and sign again.' },
+      { status: 409 },
+    );
+  }
+
   // First-touch attribution rides along on a cookie set by middleware.
   const { decodeAttribution, ATTRIBUTION_COOKIE } = await import('@/lib/marketing/attribution');
   const cookieHeader = req.headers.get('cookie') ?? '';
@@ -80,8 +109,9 @@ export async function POST(req: Request) {
 
   // Persist the booking (Prisma when DATABASE_URL is set, else in-memory).
   const { createBooking, createLead } = await import('@/lib/data');
+  let booking: Awaited<ReturnType<typeof createBooking>>;
   try {
-    await createBooking({
+    booking = await createBooking({
       ref: bookingId,
       serviceSlug: data.serviceSlug,
       serviceName: service.name,
@@ -117,9 +147,31 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Could not save booking. Please try again.' }, { status: 500 });
   }
 
+  // The signature, word for word as the form showed it, and its copy by email.
+  const { signPolicy, startCardSetup } = await import('@/lib/bookings/actions');
+  const signed = await signPolicy(booking, {
+    name: signedName,
+    accepted: true,
+    lang: data.signature.lang,
+    feeShown: fee,
+    ip: clientIp(req),
+    userAgent: req.headers.get('user-agent'),
+  });
+  if (!signed.ok) console.error('[book] signature not recorded', bookingId, signed.error);
+
   // Automation pipeline (no-op unless integration keys are configured).
   const { runBookingAutomations } = await import('@/lib/automations');
   await runBookingAutomations({ bookingId, ...data, quote });
+
+  // The card for the fee, on Stripe's own page. Best effort: without Stripe,
+  // or if Stripe fails, the booking stands and the fee would be invoiced.
+  const origin = new URL(req.url).origin;
+  const cardUrl = await startCardSetup(booking, data.signature.lang, origin).catch((err) => {
+    console.error('[book] card setup failed', bookingId, err);
+    return null;
+  });
+  const { bookingPath, bookingToken } = await import('@/lib/reports/link');
+  const token = bookingToken(bookingId);
 
   return NextResponse.json({
     ok: true,
@@ -128,5 +180,7 @@ export async function POST(req: Request) {
     quote,
     promo: appliedPromo ? { code: appliedPromo, discount } : undefined,
     message: `Booking confirmed. A confirmation was sent to ${data.email}.`,
+    manageUrl: token ? bookingPath(bookingId, token) : null,
+    cardUrl,
   });
 }

@@ -2,12 +2,16 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { ArrowRight, ArrowLeft, Check, Loader2, CalendarCheck } from 'lucide-react';
+import { ArrowRight, ArrowLeft, Check, Loader2, CalendarCheck, CreditCard } from 'lucide-react';
 import { services } from '@/lib/config/services';
 import { cities } from '@/lib/config/cities';
+import { site } from '@/lib/config/site';
 import { calculateQuote } from '@/lib/quote';
 import { formatCurrency } from '@/lib/utils';
+import { BOOKING_TIMES, cleanSignedName, formatFee, lateFeeCents, policyText } from '@/lib/bookings/policy';
+import type { Lang } from '@/lib/capture/lang';
 import { Icon } from '@/components/ui/Icon';
+import { PolicySignature, browserLang } from '@/components/booking/PolicySignature';
 
 type Frequency = 'one_time' | 'weekly' | 'biweekly' | 'monthly';
 
@@ -18,7 +22,8 @@ const FREQ: { value: Frequency; label: string; note: string }[] = [
   { value: 'weekly', label: 'Weekly', note: 'Save 20%' },
 ];
 
-const TIMES = ['08:00 AM', '10:00 AM', '12:00 PM', '02:00 PM', '04:00 PM'];
+// The same slots a booking can later be moved to (lib/bookings/policy.ts).
+const TIMES: readonly string[] = BOOKING_TIMES;
 
 export function BookingForm() {
   const params = useSearchParams();
@@ -36,8 +41,21 @@ export function BookingForm() {
   const [promoCode, setPromoCode] = useState(params.get('promo') ?? '');
   const [promoResult, setPromoResult] = useState<{ ok: boolean; message: string; discount: number } | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [result, setResult] = useState<{ bookingId: string; message: string } | null>(null);
+  const [result, setResult] = useState<{
+    bookingId: string;
+    message: string;
+    manageUrl: string | null;
+    cardUrl: string | null;
+  } | null>(null);
   const [error, setError] = useState('');
+  // The cancellation policy, signed in the last step.
+  const [policyLang, setPolicyLang] = useState<Lang>('en');
+  const [signName, setSignName] = useState('');
+  const [accepted, setAccepted] = useState(false);
+  /** The fee the server said, when it differed from the screen's (a promo applied only there). */
+  const [serverFee, setServerFee] = useState<number | null | undefined>(undefined);
+
+  useEffect(() => setPolicyLang(browserLang()), []);
 
   useEffect(() => {
     if (params.get('service')) setServiceSlug(params.get('service')!);
@@ -49,6 +67,23 @@ export function BookingForm() {
   );
 
   const service = services.find((s) => s.slug === serviceSlug)!;
+
+  // What the policy says this booking's late fee is: half the lowest price,
+  // after the promo the screen shows — or what the server said it is.
+  const shownFee =
+    serverFee !== undefined ? serverFee : lateFeeCents(quote?.low ?? null, promoResult?.ok ? promoResult.discount : 0);
+  const policy = policyText({
+    lang: policyLang,
+    company: site.name,
+    serviceName: service.name,
+    date,
+    time,
+    city: contact.city,
+    feeCents: shownFee,
+  });
+  // A change to what the fee depends on makes the server's old answer stale.
+  useEffect(() => setServerFee(undefined), [quote?.low, promoResult]);
+  const signed = accepted && cleanSignedName(signName) !== null;
 
   async function applyPromo() {
     const code = promoCode.trim();
@@ -83,13 +118,29 @@ export function BookingForm() {
           time,
           ...contact,
           promoCode: promoCode.trim() || undefined,
+          signature: { name: signName, accepted, lang: policyLang, fee: shownFee },
         }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? 'Something went wrong. Please try again.');
+      if (res.status === 409 && data.error === 'fee_changed') {
+        // Never a booking on an amount the customer did not see: show the new
+        // one and ask for the signature again.
+        setServerFee(typeof data.fee === 'number' ? data.fee : null);
+        setAccepted(false);
+        setError(
+          typeof data.fee === 'number'
+            ? `The cancellation fee is ${formatFee(data.fee)} with your promo code. Read the policy again and sign.`
+            : 'The cancellation fee changed. Read the policy again and sign.',
+        );
+      } else if (!res.ok) {
+        setError(data.message ?? data.error ?? 'Something went wrong. Please try again.');
       } else {
-        setResult({ bookingId: data.bookingId, message: data.message });
+        setResult({
+          bookingId: data.bookingId,
+          message: data.message,
+          manageUrl: typeof data.manageUrl === 'string' ? data.manageUrl : null,
+          cardUrl: typeof data.cardUrl === 'string' ? data.cardUrl : null,
+        });
       }
     } catch {
       setError('Network error. Please try again.');
@@ -109,8 +160,29 @@ export function BookingForm() {
         <p className="mt-4 rounded-xl bg-slate-50 px-4 py-3 text-sm dark:bg-white/5">
           Confirmation #: <span className="font-semibold">{result.bookingId}</span>
         </p>
+        {result.cardUrl && (
+          // The card for the cancellation policy, on Stripe's own page.
+          <div className="mt-5 rounded-2xl border border-brand-200 bg-brand-50/60 p-4 text-left dark:border-brand-900 dark:bg-brand-950/20">
+            <p className="text-sm font-semibold">One more step: save a card</p>
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+              Nothing is charged now. It is only used for the late fee in the policy you signed.
+            </p>
+            <a
+              href={result.cardUrl}
+              className="mt-3 inline-flex h-11 items-center gap-2 rounded-full bg-brand-600 px-5 text-sm font-medium text-white hover:bg-brand-700"
+              data-testid="save-card"
+            >
+              <CreditCard className="h-4 w-4" /> Save card
+            </a>
+          </div>
+        )}
+        {result.manageUrl && (
+          <a href={result.manageUrl} className="mt-4 inline-block text-sm font-medium text-brand-700 hover:underline dark:text-brand-300">
+            Change the date or cancel →
+          </a>
+        )}
         <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">
-          We’ll send reminders 24h and 2h before, and follow up after your service. No action needed.
+          We’ll remind you two days before, while changes are still free, and again 2h before.
         </p>
       </div>
     );
@@ -120,11 +192,17 @@ export function BookingForm() {
     true,
     bedrooms >= 0 && bathrooms >= 0,
     !!date && !!time,
-    contact.name.length > 1 && /.+@.+\..+/.test(contact.email) && contact.phone.length > 6 && contact.address.length > 3,
+    contact.name.length > 1 &&
+      /.+@.+\..+/.test(contact.email) &&
+      contact.phone.length > 6 &&
+      contact.address.length > 3 &&
+      signed,
   ];
 
   return (
-    <div className="grid gap-8 lg:grid-cols-[1fr_20rem]">
+    // grid-cols-1 is minmax(0, 1fr): without it a field's natural width
+    // (the promo row needs ~340 px) widened the page past a phone's screen.
+    <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_20rem]">
       <div className="rounded-3xl border bg-white p-6 shadow-soft sm:p-8 dark:bg-white/[0.03]">
         {/* Progress */}
         <div className="mb-8 flex items-center gap-2">
@@ -233,7 +311,7 @@ export function BookingForm() {
         {step === 3 && (
           <div className="space-y-4">
             <h2 className="text-xl font-semibold">Almost done</h2>
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field label="Full name" value={contact.name} onChange={(v) => setContact({ ...contact, name: v })} />
               <Field label="Email" type="email" value={contact.email} onChange={(v) => setContact({ ...contact, email: v })} />
               <Field label="Phone" type="tel" value={contact.phone} onChange={(v) => setContact({ ...contact, phone: v })} />
@@ -250,7 +328,7 @@ export function BookingForm() {
                     setPromoResult(null);
                   }}
                   placeholder="WELCOME20"
-                  className="flex-1 rounded-xl border bg-white px-4 py-3 text-sm uppercase outline-none focus:border-brand-400 dark:bg-white/5"
+                  className="min-w-0 flex-1 rounded-xl border bg-white px-4 py-3 text-sm uppercase outline-none focus:border-brand-400 dark:bg-white/5"
                 />
                 <button
                   type="button"
@@ -277,6 +355,16 @@ export function BookingForm() {
               <label className="text-sm font-medium">Notes (optional)</label>
               <textarea value={contact.notes} onChange={(e) => setContact({ ...contact, notes: e.target.value })} rows={3} className="mt-2 w-full rounded-xl border bg-white px-4 py-3 text-sm outline-none focus:border-brand-400 dark:bg-white/5" placeholder="Pets, entry instructions, focus areas…" />
             </div>
+            <PolicySignature
+              text={policy}
+              lang={policyLang}
+              onLang={setPolicyLang}
+              name={signName}
+              onName={setSignName}
+              accepted={accepted}
+              onAccepted={setAccepted}
+              placeholder={contact.name}
+            />
             {error && <p className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-600 dark:bg-red-950/30">{error}</p>}
           </div>
         )}
@@ -344,7 +432,10 @@ export function BookingForm() {
           {date && <Row label="Date" value={date} />}
           {step >= 2 && <Row label="Time" value={time} />}
         </div>
-        <p className="mt-5 text-xs text-slate-400">You’re only charged after the service. Free cancellation up to 24h before.</p>
+        <p className="mt-5 text-xs text-slate-400">
+          You’re only charged after the service. Free cancellation up to 24h before
+          {shownFee !== null ? `; later, a ${formatFee(shownFee)} fee` : ''}.
+        </p>
       </aside>
     </div>
   );
@@ -367,7 +458,7 @@ function Field({ label, value, onChange, type = 'text' }: { label: string; value
   return (
     <div>
       <label className="text-sm font-medium">{label}</label>
-      <input type={type} value={value} onChange={(e) => onChange(e.target.value)} className="mt-2 w-full rounded-xl border bg-white px-4 py-3 text-sm outline-none focus:border-brand-400 dark:bg-white/5" />
+      <input aria-label={label} type={type} value={value} onChange={(e) => onChange(e.target.value)} className="mt-2 w-full rounded-xl border bg-white px-4 py-3 text-sm outline-none focus:border-brand-400 dark:bg-white/5" />
     </div>
   );
 }

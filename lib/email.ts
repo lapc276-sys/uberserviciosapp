@@ -114,6 +114,8 @@ export function bookingConfirmationEmail(p: {
   time: string;
   quoteLow?: number | null;
   quoteHigh?: number | null;
+  /** The customer's own booking page (signed link). Without one, the booking form. */
+  manageUrl?: string | null;
 }): { subject: string; html: string } {
   const price =
     p.quoteLow && p.quoteHigh ? `$${p.quoteLow}–$${p.quoteHigh}` : 'Confirmed at booking';
@@ -129,8 +131,114 @@ export function bookingConfirmationEmail(p: {
         ${row('Time', p.time)}
         ${row('Estimate', price)}
       </table>
-      <a href="${site.url}/book" style="display:inline-block;margin-top:24px;background:#1b6ff5;color:#fff;text-decoration:none;padding:12px 22px;border-radius:999px;font-weight:600;font-size:14px">Manage booking</a>
+      <a href="${p.manageUrl ?? `${site.url}/book`}" style="display:inline-block;margin-top:24px;background:#1b6ff5;color:#fff;text-decoration:none;padding:12px 22px;border-radius:999px;font-weight:600;font-size:14px">Manage booking</a>
       <p style="color:#9ca3af;font-size:12px;margin-top:16px">You're only charged after the service. Free cancellation up to 24h before.</p>
+    `),
+  };
+}
+
+function esc(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function button(href: string, label: string): string {
+  return `<a href="${esc(href)}" style="display:inline-block;margin-top:20px;background:#1b6ff5;color:#fff;text-decoration:none;padding:12px 22px;border-radius:999px;font-weight:600;font-size:14px">${esc(label)}</a>`;
+}
+
+/**
+ * The copy of the cancellation policy the customer just signed, word for word
+ * (lib/bookings/policy.ts). The law on electronic signatures expects the
+ * person to be able to keep what they signed; this is how they keep it.
+ */
+export function signedPolicyEmail(p: {
+  lang: 'es' | 'en';
+  name: string;
+  text: string;
+  signedAt: string;
+  manageUrl: string | null;
+}): { subject: string; html: string } {
+  const en = p.lang === 'en';
+  const when = new Date(p.signedAt).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+  return {
+    subject: en ? `Your signed cancellation policy — ${site.name}` : `Tu política de cancelación firmada — ${site.name}`,
+    html: shell(`
+      <h1 style="font-size:20px;margin:0 0 8px">${en ? 'What you signed' : 'Lo que firmaste'}</h1>
+      <p style="color:#4b5563;margin:0 0 16px">${
+        en ? `Signed as “${esc(p.name)}” on ${when}.` : `Firmado como «${esc(p.name)}» el ${when}.`
+      }</p>
+      <pre style="white-space:pre-wrap;font-family:inherit;font-size:14px;line-height:1.55;background:#f9fafb;border-radius:12px;padding:16px;margin:0">${esc(p.text)}</pre>
+      ${p.manageUrl ? button(p.manageUrl, en ? 'My booking' : 'Mi reserva') : ''}
+    `),
+  };
+}
+
+export interface FeeNotice {
+  cents: number;
+  /** charged to the saved card | invoiced (pay at the link) | owed (to be settled with the company). */
+  state: 'charged' | 'invoiced' | 'owed' | 'failed';
+  cardLabel?: string;
+  invoiceUrl?: string;
+}
+
+function feeLine(fee: FeeNotice, en: boolean): string {
+  const amount = `$${(fee.cents / 100).toFixed(fee.cents % 100 === 0 ? 0 : 2)}`;
+  if (fee.state === 'charged') {
+    return en
+      ? `The late fee of ${amount} was charged to your card${fee.cardLabel ? ` (${esc(fee.cardLabel)})` : ''}.`
+      : `Se cobró el cargo de ${amount} a tu tarjeta${fee.cardLabel ? ` (${esc(fee.cardLabel)})` : ''}.`;
+  }
+  if (fee.state === 'invoiced' && fee.invoiceUrl) {
+    return en
+      ? `The late fee is ${amount}. You can pay it here: <a href="${esc(fee.invoiceUrl)}">invoice</a>.`
+      : `El cargo es de ${amount}. Puedes pagarlo aquí: <a href="${esc(fee.invoiceUrl)}">factura</a>.`;
+  }
+  return en
+    ? `The late fee is ${amount}. We will contact you to settle it.`
+    : `El cargo es de ${amount}. Te contactaremos para cobrarlo.`;
+}
+
+/** A booking the customer moved or cancelled from their link, or that the cleaner could not get into. */
+export function bookingChangeEmail(p: {
+  lang: 'es' | 'en';
+  name: string;
+  ref: string;
+  serviceName: string;
+  kind: 'moved' | 'canceled' | 'no_show';
+  date: string;
+  time: string;
+  newDate?: string;
+  newTime?: string;
+  fee?: FeeNotice | null;
+  manageUrl?: string | null;
+}): { subject: string; html: string } {
+  const en = p.lang === 'en';
+  const first = esc(p.name.split(' ')[0] ?? p.name);
+  const titles = {
+    moved: en ? `Your cleaning has a new date` : `Tu limpieza tiene nueva fecha`,
+    canceled: en ? `Your cleaning is cancelled` : `Tu limpieza está cancelada`,
+    no_show: en ? `We could not get in` : `No pudimos entrar`,
+  };
+  const lead = {
+    moved: en
+      ? `Hi ${first}, your ${esc(p.serviceName)} moved from ${p.date} ${p.time} to <strong>${p.newDate} ${p.newTime}</strong>.`
+      : `Hola, ${first}. Tu ${esc(p.serviceName)} pasó del ${p.date} ${p.time} al <strong>${p.newDate} ${p.newTime}</strong>.`,
+    canceled: en
+      ? `Hi ${first}, your ${esc(p.serviceName)} on ${p.date} at ${p.time} is cancelled.`
+      : `Hola, ${first}. Tu ${esc(p.serviceName)} del ${p.date} a las ${p.time} está cancelada.`,
+    no_show: en
+      ? `Hi ${first}, the cleaner arrived for your ${esc(p.serviceName)} on ${p.date} at ${p.time} and could not get in, so the booking is closed.`
+      : `Hola, ${first}. Quien iba a limpiar llegó a tu ${esc(p.serviceName)} del ${p.date} a las ${p.time} y no pudo entrar, así que la reserva queda cerrada.`,
+  };
+  return {
+    subject: `${titles[p.kind]} (${p.ref})`,
+    html: shell(`
+      <h1 style="font-size:20px;margin:0 0 8px">${titles[p.kind]}</h1>
+      <p style="color:#4b5563;margin:0 0 12px">${lead[p.kind]}</p>
+      ${p.fee ? `<p style="color:#4b5563;margin:0 0 12px">${feeLine(p.fee, en)}</p>` : ''}
+      ${p.manageUrl ? button(p.manageUrl, en ? 'My booking' : 'Mi reserva') : ''}
+      <p style="color:#9ca3af;font-size:12px;margin-top:16px">${
+        en ? `Questions? Reply to this email${site.phone ? ` or call ${site.phone}` : ''}.` : `¿Dudas? Responde a este correo${site.phone ? ` o llama al ${site.phone}` : ''}.`
+      }</p>
     `),
   };
 }
@@ -150,6 +258,46 @@ export function reminderEmail(p: { name: string; serviceName: string; date: stri
         ${row('Time', p.time)}
       </table>
       <p style="color:#4b5563;margin-top:20px">Please make sure our pro can access the space. Questions? Reply to this email or call ${site.phone}.</p>
+    `),
+  };
+}
+
+/**
+ * Two days before: the reminder that arrives while changing or cancelling is
+ * still free, and says until when. A first reminder on the day the free window
+ * closes would read like a trap (lib/bookings/policy.ts).
+ */
+export function deadlineReminderEmail(p: {
+  lang: 'es' | 'en';
+  name: string;
+  serviceName: string;
+  date: string;
+  time: string;
+  /** "lunes 28 de diciembre, 10:00 a. m." — null for an unsigned booking, which cancels free anyway. */
+  freeUntil: string | null;
+  manageUrl: string | null;
+}): { subject: string; html: string } {
+  const en = p.lang === 'en';
+  const first = esc(p.name.split(' ')[0] ?? p.name);
+  return {
+    subject: en ? `Your ${site.name} cleaning is in two days` : `Tu limpieza con ${site.name} es en dos días`,
+    html: shell(`
+      <h1 style="font-size:20px;margin:0 0 8px">${en ? `See you soon, ${first}!` : `¡Nos vemos pronto, ${first}!`}</h1>
+      <p style="color:#4b5563;margin:0 0 16px">${
+        en
+          ? `Your ${esc(p.serviceName)} is on ${p.date} at ${p.time}.`
+          : `Tu ${esc(p.serviceName)} es el ${p.date} a las ${p.time}.`
+      }</p>
+      ${
+        p.freeUntil
+          ? `<p style="color:#4b5563;margin:0 0 8px">${
+              en
+                ? `If you need to, you can change the date or cancel free of charge until <strong>${esc(p.freeUntil)}</strong>${p.freeUntil.endsWith('.') ? '' : '.'}`
+                : `Si lo necesitas, puedes cambiar la fecha o cancelar sin cargo hasta el <strong>${esc(p.freeUntil)}</strong>${p.freeUntil.endsWith('.') ? '' : '.'}`
+            }</p>`
+          : ''
+      }
+      ${p.manageUrl ? button(p.manageUrl, en ? 'My booking' : 'Mi reserva') : ''}
     `),
   };
 }

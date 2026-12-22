@@ -37,6 +37,8 @@ export interface BookingRecord {
   city: string;
   address: string;
   createdAt: string;
+  /** The reminder two days before, while changes are still free (lib/bookings/policy.ts). */
+  remind48Sent: boolean;
   remind24Sent: boolean;
   remind2Sent: boolean;
   reviewRequestSent: boolean;
@@ -171,6 +173,7 @@ export async function createBooking(input: NewBookingInput): Promise<BookingReco
     city: input.city,
     address: input.address,
     createdAt: new Date().toISOString(),
+    remind48Sent: false,
     remind24Sent: false,
     remind2Sent: false,
     reviewRequestSent: false,
@@ -327,6 +330,32 @@ export async function createInvoice(input: {
   });
 }
 
+export type InvoiceStatus = 'DRAFT' | 'SENT' | 'PAID' | 'VOID';
+
+/** The invoice made for a booking when it was booked (lib/automations.ts), if any. */
+export async function getBookingInvoice(
+  ref: string,
+): Promise<{ stripeId: string | null; status: InvoiceStatus; amount: number } | null> {
+  if (!isDbConfigured || !prisma) {
+    const inv = memory.invoices.find((i) => i.ref === ref);
+    return inv ? { stripeId: inv.stripeId ?? null, status: inv.status as InvoiceStatus, amount: inv.amount } : null;
+  }
+  const booking = await prisma.booking.findUnique({ where: { ref }, include: { invoice: true } });
+  const inv = booking?.invoice;
+  return inv ? { stripeId: inv.stripeId, status: inv.status as InvoiceStatus, amount: inv.amount } : null;
+}
+
+/** A booking's invoice voided: the booking was cancelled before it was paid. */
+export async function voidBookingInvoiceRecord(ref: string): Promise<void> {
+  if (!isDbConfigured || !prisma) {
+    const inv = memory.invoices.find((i) => i.ref === ref);
+    if (inv) inv.status = 'VOID';
+    return;
+  }
+  const booking = await prisma.booking.findUnique({ where: { ref } });
+  if (booking) await prisma.invoice.updateMany({ where: { bookingId: booking.id }, data: { status: 'VOID' } });
+}
+
 export async function markInvoicePaid(stripeId: string): Promise<void> {
   if (!isDbConfigured || !prisma) {
     const inv = memory.invoices.find((i) => i.stripeId === stripeId);
@@ -337,9 +366,13 @@ export async function markInvoicePaid(stripeId: string): Promise<void> {
 }
 
 // ── Reminder / review / follow-up scanning (used by the cron endpoint) ───────
-export type ReminderKind = '24h' | '2h' | 'review' | 'followup';
+export type ReminderKind = '48h' | '24h' | '2h' | 'review' | 'followup';
 
-const KIND_FIELD: Record<ReminderKind, 'remind24Sent' | 'remind2Sent' | 'reviewRequestSent' | 'followUpSent'> = {
+const KIND_FIELD: Record<
+  ReminderKind,
+  'remind48Sent' | 'remind24Sent' | 'remind2Sent' | 'reviewRequestSent' | 'followUpSent'
+> = {
+  '48h': 'remind48Sent',
   '24h': 'remind24Sent',
   '2h': 'remind2Sent',
   review: 'reviewRequestSent',
@@ -528,6 +561,9 @@ export async function acceptJobOffer(ref: string, proId: string): Promise<{ ok: 
   if (!isDbConfigured || !prisma) {
     const booking = memory.bookings.find((b) => b.ref === ref);
     if (!booking) return { ok: false, reason: 'not_found' };
+    // A customer can cancel on their own now (lib/bookings): a cancelled job
+    // is not there to claim, however the offer still reads.
+    if (!OFFERABLE.includes(booking.status)) return { ok: false, reason: 'not_found' };
     if (booking.proId) return { ok: false, reason: 'already_claimed' };
     const pro = memory.pros.find((p) => p.id === proId);
     if (!pro || pro.status !== 'APPROVED') return { ok: false, reason: 'not_eligible' };
@@ -545,7 +581,7 @@ export async function acceptJobOffer(ref: string, proId: string): Promise<{ ok: 
   }
 
   const booking = await prisma.booking.findUnique({ where: { ref } });
-  if (!booking) return { ok: false, reason: 'not_found' };
+  if (!booking || !OFFERABLE.includes(booking.status as BookingStatus)) return { ok: false, reason: 'not_found' };
   if (booking.proId) return { ok: false, reason: 'already_claimed' };
 
   const pro = await prisma.pro.findUnique({ where: { id: proId } });
@@ -559,9 +595,10 @@ export async function acceptJobOffer(ref: string, proId: string): Promise<{ ok: 
   });
   if (!offer || offer.status !== 'PENDING') return { ok: false, reason: 'not_offered' };
 
-  // Conditional update guards the race: only claims if still unassigned.
+  // Conditional update guards the race: only claims if still unassigned, and
+  // still not cancelled in the meantime.
   const claimed = await prisma.booking.updateMany({
-    where: { ref, proId: null },
+    where: { ref, proId: null, status: { in: [...OFFERABLE] } },
     data: { proId },
   });
   if (claimed.count === 0) return { ok: false, reason: 'already_claimed' };
@@ -577,6 +614,26 @@ export async function acceptJobOffer(ref: string, proId: string): Promise<{ ok: 
     }),
   ]);
   return { ok: true };
+}
+
+/** Bookings a pro can still be offered or claim. */
+const OFFERABLE: readonly BookingStatus[] = ['PENDING', 'SCHEDULED'];
+
+/**
+ * Withdraws every pending offer for a booking: it was cancelled. Without
+ * this, a pro could still claim a job the customer had just cancelled.
+ */
+export async function expireOffers(ref: string): Promise<void> {
+  if (!isDbConfigured || !prisma) {
+    for (const o of memory.offers) if (o.bookingRef === ref && o.status === 'PENDING') o.status = 'EXPIRED';
+    return;
+  }
+  const booking = await prisma.booking.findUnique({ where: { ref } });
+  if (!booking) return;
+  await prisma.jobOffer.updateMany({
+    where: { bookingId: booking.id, status: 'PENDING' },
+    data: { status: 'EXPIRED', respondedAt: new Date() },
+  });
 }
 
 export async function declineJobOffer(ref: string, proId: string): Promise<void> {
@@ -610,6 +667,22 @@ export async function updateBookingStatus(ref: string, status: BookingStatus): P
     return;
   }
   await prisma.booking.update({ where: { ref }, data: { status } });
+}
+
+/**
+ * Moves a booking to a new date and slot. The reminders start over, so the
+ * new day gets its own; the move itself is recorded in lib/bookings/store.ts.
+ */
+export async function rescheduleBooking(ref: string, date: string, time: string): Promise<void> {
+  if (!isDbConfigured || !prisma) {
+    const b = memory.bookings.find((x) => x.ref === ref);
+    if (b) Object.assign(b, { date, time, remind48Sent: false, remind24Sent: false, remind2Sent: false });
+    return;
+  }
+  await prisma.booking.update({
+    where: { ref },
+    data: { date, time, remind48Sent: false, remind24Sent: false, remind2Sent: false },
+  });
 }
 
 // ── Analytics (Phase 5) ──────────────────────────────────────────────────────
@@ -1061,7 +1134,7 @@ export async function bookingsForPro(proId: string, limit = 50): Promise<Booking
 export async function openOffersForPro(proId: string): Promise<BookingRecord[]> {
   if (!isDbConfigured || !prisma) {
     const refs = memory.offers.filter((o) => o.proId === proId && o.status === 'PENDING').map((o) => o.bookingRef);
-    return memory.bookings.filter((b) => refs.includes(b.ref) && !b.proId);
+    return memory.bookings.filter((b) => refs.includes(b.ref) && !b.proId && OFFERABLE.includes(b.status));
   }
   const offers = await prisma.jobOffer.findMany({
     where: { proId, status: 'PENDING' },
@@ -1069,7 +1142,9 @@ export async function openOffersForPro(proId: string): Promise<BookingRecord[]> 
       booking: { include: { customer: true, address: true, pro: true } },
     },
   });
-  return offers.filter((o) => !o.booking.proId).map((o) => mapRow(o.booking));
+  return offers
+    .filter((o) => !o.booking.proId && OFFERABLE.includes(o.booking.status as BookingStatus))
+    .map((o) => mapRow(o.booking));
 }
 
 /** Pros currently holding a pending offer for a booking. */
@@ -1188,6 +1263,7 @@ function mapRow(b: any): BookingRecord {
     city: b.address?.city ?? '—',
     address: b.address?.line1 ?? '—',
     createdAt: b.createdAt.toISOString(),
+    remind48Sent: b.remind48Sent,
     remind24Sent: b.remind24Sent,
     remind2Sent: b.remind2Sent,
     reviewRequestSent: b.reviewRequestSent,

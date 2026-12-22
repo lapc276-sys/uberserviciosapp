@@ -1,4 +1,12 @@
-import { prosForCity, proLoadOn, createJobOffers, assignPro, type ProRecord } from './data';
+import {
+  prosForCity,
+  proLoadOn,
+  createJobOffers,
+  assignPro,
+  getProById,
+  type BookingRecord,
+  type ProRecord,
+} from './data';
 import { sendSms } from './sms';
 import { site } from './config/site';
 import { getService } from './config/services';
@@ -130,4 +138,25 @@ export async function forceAssign(input: DispatchInput): Promise<ProRecord | nul
     );
   }
   return best;
+}
+
+/**
+ * Tells the pro holding a booking that the customer changed it: cancelled, or
+ * moved to another day (lib/bookings). A cleaner nobody told turns up at a
+ * door nobody opens. The job stays theirs after a move; if the new day does
+ * not suit them they say so, and the job goes back to the marketplace.
+ */
+export async function notifyAssignedPro(
+  booking: Pick<BookingRecord, 'ref' | 'proId' | 'serviceSlug' | 'date' | 'time' | 'city'>,
+  change: { kind: 'canceled' } | { kind: 'moved'; date: string; time: string },
+): Promise<void> {
+  if (!booking.proId) return;
+  const pro = await getProById(booking.proId);
+  if (!pro?.phone) return;
+  const what = getService(booking.serviceSlug)?.shortName ?? 'Cleaning';
+  const text =
+    change.kind === 'canceled'
+      ? `${site.name}: Cancelled by the customer — ${what} on ${booking.date} at ${booking.time}, ${booking.city}. Ref ${booking.ref}. You don't need to go.`
+      : `${site.name}: New date — ${what} moved from ${booking.date} ${booking.time} to ${change.date} ${change.time}, ${booking.city}. Ref ${booking.ref}. If you can't make it, reply and we'll offer it again.`;
+  await sendSms(pro.phone, text);
 }

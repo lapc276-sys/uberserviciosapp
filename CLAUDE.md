@@ -724,6 +724,82 @@ con un cliente descontento también.
   permiso que comprueba la ruta. Los demás ven el tablero en solo lectura,
   en vez de botones que fallan.
 
+### La cancelación se firma al reservar
+
+Decisión del dueño (22 dic 2026): "mucha gente cancela a último momento".
+Todo está en `lib/bookings/`.
+
+- **Las reglas** (`policy.ts`):
+  - Hasta 24 horas antes, cancelar o cambiar la fecha es gratis, como la web
+    siempre prometió.
+  - Con menos de 24 horas, la fecha se puede cambiar **una vez** sin cargo.
+  - Cancelar dentro de las 24 horas cuesta el cargo. También cuesta que quien
+    va a limpiar llegue a la hora y no pueda entrar.
+  - El cargo es **la mitad del precio más bajo de la cotización**, después de
+    la promoción y sin impuestos. Las tres cifras (24 h, 50 %, una vez) son del
+    dueño.
+- **Después de un cambio tardío, cancelar siempre cuesta el cargo**, aunque
+  falten días para la nueva fecha. Si no, mover tarde y cancelar pronto sería
+  justo la cancelación tardía gratis que la política existe para evitar. El
+  texto firmado lo dice.
+- **Sin firma no hay cargo.** Una reserva de antes, o hecha por otro camino,
+  cancela gratis: nada se cobra con condiciones que nadie aceptó.
+- **Se firma en el formulario** (`/book`), con tres cosas:
+  - el texto completo, con la cantidad en dólares;
+  - el nombre escrito a mano (no copiado del formulario: escribirlo es la
+    firma);
+  - una casilla.
+
+  Se puede leer en español o en inglés, y se guarda el idioma en que se leyó.
+- **Lo firmado se guarda palabra por palabra** (`BookingSignature`: texto,
+  hash, cantidad, versión, IP y navegador). Se manda por correo, porque la ley
+  de firma electrónica pide que la persona pueda quedarse con lo que firmó.
+  Nunca se edita: un texto nuevo es una `POLICY_VERSION` nueva y una firma
+  nueva.
+- **Se cobra la cantidad firmada**, nunca recalculada después. Si la pantalla
+  dijo otra (una promoción que aplicó el servidor y no la pantalla), no se
+  reserva: se pide la firma otra vez con la cantidad correcta (409).
+- **La tarjeta la guarda Stripe en su propia página** (modo setup, no cobra
+  nada), y el servidor solo ve ids. El dueño eligió "1 y 2": tarjeta, y si no,
+  factura.
+  - El cobro va fuera de sesión y una sola vez por reserva: clave de
+    idempotencia `late_fee_<ref>` y el historial.
+  - Tarjeta rechazada o sin tarjeta: factura por la misma cantidad. La línea se
+    crea dentro de la factura: en las versiones recientes de Stripe, una línea
+    suelta se queda fuera.
+  - Sin Stripe, el cargo queda «pendiente» en `/admin/bookings`.
+- **Nada se edita** (`BookingChange`): cambios de fecha, cancelación, «no
+  pudimos entrar», tarjeta y cobro son filas nuevas, como `QuoteEvent`.
+- **La factura que se manda al reservar se anula al cancelar**
+  (`settleBookingInvoice`). Si nadie la pagó, Stripe deja de reclamarla. Si ya
+  estaba pagada, el panel lo dice y la devolución la decide el dueño: nada se
+  devuelve solo.
+- **El cliente cambia o cancela desde su enlace** (`/reserva/<ref>?t=…`). Va
+  firmado con su propia clave, como el del informe, y dura 400 días.
+  - Antes de cada botón, la página dice qué cuesta.
+  - Una cancelación con cargo solo pasa si la página mostró esa cantidad.
+  - Sin enlace válido, 404.
+- **«No pudimos entrar»** (`/admin/bookings`) solo vale para reservas firmadas
+  y desde una hora antes del inicio (`NO_SHOW_FROM_HOURS`). Apretado por error
+  días antes, cobraría a alguien que no hizo nada.
+- **Al cancelar se retiran las ofertas.** Antes, un limpiador podía aceptar una
+  reserva cancelada.
+  - Al asignado le llega un SMS.
+  - Si cambia la fecha, el trabajo sigue siendo suyo; si no le va, avisa.
+    **Por decidir:** si debería volver solo al marketplace.
+- **El primer recordatorio llega dos días antes** (`remind48Sent`), a la misma
+  hora del día que la limpieza, y dice hasta cuándo es gratis. Uno que llegara
+  justo al cerrarse la ventana parecería una trampa.
+- **Mismo precio, mismo cargo.** No sale de quién es el cliente: ni historial
+  ni barrio.
+- **No es consejo legal.** Antes de que lo firme un cliente de verdad, un
+  abogado lee el texto. En NY, un cargo de cancelación tiene que ser una
+  compensación razonable, no un castigo. Y se llama "cargo", no "recargo": los
+  recargos de tarjeta tienen su propia ley.
+- De paso: el paso de contacto de `/book` se salía de la pantalla en casi
+  cualquier teléfono. La fila del código de promoción pide unos 340 px; ahora
+  se encoge (`grid-cols-1`, `min-w-0`).
+
 ### Dos idiomas completos, no veinte a medias
 
 El recorrido habla y entiende **español e inglés** (`lib/capture/lang.ts`,
@@ -1254,6 +1330,18 @@ sintético (eventos `devicemotion` en tiempo real). Comprueba que los pasos del
 cuarto llegan al trabajo, que "¿qué tan duro fue?" se guarda y sale en el
 resumen, y que dos órdenes dichas seguidas con mala señal no cuentan los
 mismos pasos dos veces.
+
+`cancellation.spec.ts` recorre la política de cancelación en el navegador:
+- `/book` no confirma sin el texto firmado (nombre y casilla), y el texto
+  cambia de idioma;
+- el enlace de la confirmación abre la reserva del cliente, que dice qué cuesta
+  cada cosa antes del botón;
+- cambiar la fecha y cancelar funcionan;
+- un carácter cambiado en el enlace es 404.
+
+Las reglas y el dinero (cargo tardío, una sola vez, tarjeta rechazada →
+factura, «no pudimos entrar») están en `tests/cancellation.test.ts`, con Stripe
+falso.
 
 `outcomes.spec.ts`, con el mismo login, recorre el tablero de resultados:
 - tocar «Book this clean» bajo un precio llega como «Quiso agendar», no como

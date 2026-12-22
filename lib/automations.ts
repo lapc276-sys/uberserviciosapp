@@ -43,7 +43,12 @@ export async function runBookingAutomations(payload: BookingPayload): Promise<vo
 
 async function sendConfirmationEmail(p: BookingPayload) {
   const service = getService(p.serviceSlug);
+  // "Manage booking" opens the customer's own booking: change the date,
+  // cancel, see what they signed (lib/bookings).
+  const { bookingPath, bookingToken } = await import('./reports/link');
+  const token = bookingToken(p.bookingId);
   const { subject, html } = bookingConfirmationEmail({
+    manageUrl: token ? `${site.url}${bookingPath(p.bookingId, token)}` : null,
     name: p.name,
     ref: p.bookingId,
     serviceName: service?.name ?? 'Cleaning',

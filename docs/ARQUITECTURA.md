@@ -281,6 +281,11 @@ pasos que obligan a abrir la puerta.
 | Cotización → resultado: si aceptaron, si duró lo cotizado, si les gustó (las reglas) | `lib/outcomes/quote.ts`, `app/admin/(dash)/resultados/page.tsx` |
 | Cotización → resultado: lo que dijeron el cliente y el dueño, sin borrar nada | `lib/outcomes/events.ts`, `app/api/quote-events/route.ts`, `app/api/admin/quotes/[id]/outcome/route.ts` |
 | Cotización → resultado: la pregunta al cliente y su enlace firmado | `app/opinion/[id]/page.tsx`, `components/reports/FeedbackForm.tsx`, `lib/reports/link.ts` |
+| Política de cancelación: las reglas (24 h, 50 %, un cambio tardío gratis) y el texto que se firma | `lib/bookings/policy.ts` |
+| Firmas y cambios de cada reserva, sin editar nada (fecha, cancelación, «no pudimos entrar», tarjeta, cobro) | `lib/bookings/store.ts`, `BookingSignature` y `BookingChange` en `prisma/schema.prisma` |
+| Firmar, mover, cancelar y cobrar el cargo (tarjeta guardada → factura → pendiente) | `lib/bookings/actions.ts`, `lib/stripe.ts` |
+| La reserva del cliente: su enlace firmado, cambiar la fecha o cancelar | `app/reserva/[ref]/page.tsx`, `components/booking/MyBooking.tsx`, `app/api/reserva/[ref]/*` |
+| La firma en el formulario de reserva | `components/booking/PolicySignature.tsx`, `components/booking/BookingForm.tsx`, `app/api/book/route.ts` |
 | Conteo de la nevera abierta: se guarda, no se cobra | `lib/vision/fridge.ts` |
 | Platos: qué es una pieza (la regla para la IA y para quien cuenta a mano) | `lib/vision/tidying.ts` (`DISHES_RULE`), `docs/ANOTACION.md` |
 | «Lo que vi»: lo que reconoció la mirada rápida, con su etiqueta en su sitio, sin precio ni marcas. Solo sale si el modelo sabe situar las cosas (hoy gpt-6.3-astra; GPT-4o las pone todas en el centro); la tarjeta del cuarto sale siempre | `lib/vision/tags.ts`, `lib/vision/scout.ts`, `components/capture/GuidedCapture.tsx` (`SeenOverview`) |
