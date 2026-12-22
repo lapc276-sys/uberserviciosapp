@@ -309,6 +309,14 @@ Opcional en **Replit → Secrets**:
    las peticiones de la app. Si dice que no, **no lo pongas**: ningún cliente
    recibiría precio. Y aunque diga que sí, falta comparar con fotos reales si
    ve mejor que el actual, antes de cambiarlo para los clientes.
+6. **Para ver «Lo que vi»** (las etiquetas sobre las fotos de cada cuarto):
+   pon `OPENAI_SCOUT_MODEL` = `gpt-6.3-astra` (en Vercel → *Settings →
+   Environment Variables*; en Replit → Secrets) y vuelve a publicar. Solo
+   cambia la mirada rápida de cada cuarto: las etiquetas, qué primeros planos
+   pide y qué pregunta. Los minutos y el precio siguen saliendo de
+   `OPENAI_VISION_MODEL`. Con GPT-4o las etiquetas no salen porque las pone
+   todas en el centro de la foto. Astra tarda unos 5 segundos en mirar cada
+   cuarto, en vez de unos 2.
 
 ✅ **Resultado:**
 - La **cotización por cámara** pasa de demostración a inspección real: la IA

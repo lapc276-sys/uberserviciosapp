@@ -21,15 +21,25 @@ function jpeg(): string {
   return `data:image/jpeg;base64,${bytes.toString('base64')}`;
 }
 
-/** Runs `fn` with OpenAI faked, the given OPENAI_VISION_MODEL, and every request body kept. */
-async function withModel<T>(model: string | undefined, reply: object, fn: () => Promise<T>): Promise<{ out: T; sent: any[] }> {
+/**
+ * Runs `fn` with OpenAI faked, the given OPENAI_VISION_MODEL (and
+ * OPENAI_SCOUT_MODEL, unset unless given), and every request body kept.
+ */
+async function withModel<T>(
+  model: string | undefined,
+  reply: object,
+  fn: () => Promise<T>,
+  scout?: string,
+): Promise<{ out: T; sent: any[] }> {
   const realFetch = globalThis.fetch;
   const realWarn = console.warn;
-  const saved = { key: process.env.OPENAI_API_KEY, model: process.env.OPENAI_VISION_MODEL };
+  const saved = { key: process.env.OPENAI_API_KEY, model: process.env.OPENAI_VISION_MODEL, scout: process.env.OPENAI_SCOUT_MODEL };
   const sent: any[] = [];
   process.env.OPENAI_API_KEY = 'sk-test';
   if (model === undefined) delete process.env.OPENAI_VISION_MODEL;
   else process.env.OPENAI_VISION_MODEL = model;
+  if (scout === undefined) delete process.env.OPENAI_SCOUT_MODEL;
+  else process.env.OPENAI_SCOUT_MODEL = scout;
   console.warn = () => {};
   globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
     sent.push(JSON.parse(String(init?.body)));
@@ -46,6 +56,8 @@ async function withModel<T>(model: string | undefined, reply: object, fn: () => 
     else process.env.OPENAI_API_KEY = saved.key;
     if (saved.model === undefined) delete process.env.OPENAI_VISION_MODEL;
     else process.env.OPENAI_VISION_MODEL = saved.model;
+    if (saved.scout === undefined) delete process.env.OPENAI_SCOUT_MODEL;
+    else process.env.OPENAI_SCOUT_MODEL = saved.scout;
   }
 }
 
@@ -113,4 +125,27 @@ test('the room scan follows the same model, asked the same way', async () => {
   // An empty setting is GPT-4o, not a request for a model called "".
   const blank = await withModel('  ', SCENE, () => scoutRoom([jpeg()], 'kitchen'));
   assert.equal(blank.sent[0].model, 'gpt-4o');
+});
+
+test('the room scan can have its own model, and the analysis that prices keeps its own', async () => {
+  // Owner's decision, 22 dec 2026: labels from a model that places things,
+  // minutes from the one the prices have always come from.
+  const scan = await withModel('gpt-4o', SCENE, () => scoutRoom([jpeg()], 'kitchen'), 'gpt-6.3-astra');
+  assert.equal(scan.sent[0].model, 'gpt-6.3-astra');
+  assert.equal('temperature' in scan.sent[0], false, 'asked the way Astra answers');
+  assert.equal(scan.sent[0].max_completion_tokens, 1000 + REASONING_HEADROOM_TOKENS);
+
+  const priced = await withModel(
+    'gpt-4o',
+    ROOMS,
+    () => visionLlmAnalyzer.analyze({ frames: [jpeg()], serviceSlug: 'house-cleaning' }),
+    'gpt-6.3-astra',
+  );
+  assert.equal(priced.sent[0].model, 'gpt-4o');
+  assert.equal(priced.sent[0].temperature, 0.2);
+  assert.equal(priced.out.provenance?.model, 'gpt-4o');
+
+  // Empty is unset: the analysis's model, as before the setting existed.
+  const blank = await withModel('gpt-4o-2024-08-06', SCENE, () => scoutRoom([jpeg()], 'kitchen'), '  ');
+  assert.equal(blank.sent[0].model, 'gpt-4o-2024-08-06');
 });

@@ -796,9 +796,19 @@ ni lo que se filma.
     mismo punto. Con GPT-4o, el de producción hoy, «Lo que vi» no sale; la
     tarjeta del cuarto sí, porque solo necesita los nombres.
   - Con Astra la mirada rápida tarda unos 4,7 s en vez de 1,5–2,5: cabe en los
-    12 s de espera, pero se nota. Cambiar de modelo es `OPENAI_VISION_MODEL`,
-    con `scripts/vision-check.ts` antes (sección *Cada precio guarda con qué se
-    hizo*).
+    12 s de espera, pero se nota.
+- **La mirada rápida tiene su propio modelo** (decisión del dueño, 22 dic
+  2026): `OPENAI_SCOUT_MODEL` (`scoutModel()` en `scout.ts`); vacío, es el de
+  `OPENAI_VISION_MODEL`, como antes. Así las etiquetas, los primeros planos y
+  las preguntas pueden ir con Astra mientras los minutos y el precio siguen con
+  GPT-4o, que es con lo que se ha cotizado siempre. Antes,
+  `scripts/vision-check.ts <modelo>`.
+  - Lo que se pregunta y lo que se le dice al cliente ("Veo unas 26 piezas")
+    sale de la mirada rápida; lo que se cobra, del análisis final. Eso ya podía
+    no cuadrar con un solo modelo, y con dos pasa más. Un "sí" que el análisis
+    final no pudo cobrar sale aparte en el informe.
+  - `/admin/vision` dice qué modelo usa la mirada rápida cuando no es el del
+    análisis. La tabla de modelos es solo del análisis que pone el precio.
 - **«Lo que vi» espera a la persona, y mientras está, el primer plano no
   mira.** Quien lee las etiquetas sostiene el teléfono quieto, y un teléfono
   quieto dispara: habría fotografiado la puerta como si fuera el fregadero.

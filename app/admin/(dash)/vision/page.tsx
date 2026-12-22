@@ -3,6 +3,7 @@ import { buildMetadata } from '@/lib/seo';
 import { getCalibration, getEngineUsage } from '@/lib/data';
 import { getTrainingReport } from '@/lib/vision/training';
 import { DEFAULT_VISION_MODEL } from '@/lib/vision/analyzer';
+import { scoutModel } from '@/lib/vision/scout';
 import { isFloatingModelName } from '@/lib/vision/provenance';
 import { formatDuration } from '@/lib/vision/estimate';
 import { formatCurrency } from '@/lib/utils';
@@ -21,6 +22,9 @@ export default async function VisionAdminPage() {
   // runs, and there is nothing to pin.
   const configuredModel = process.env.OPENAI_VISION_MODEL?.trim() || DEFAULT_VISION_MODEL;
   const pinWarning = process.env.OPENAI_API_KEY && isFloatingModelName(configuredModel) ? configuredModel : null;
+  // The quick look can run on its own model (scout.ts); shown only when it does.
+  const lookModel = scoutModel();
+  const ownLookModel = process.env.OPENAI_API_KEY && lookModel !== configuredModel ? lookModel : null;
 
   const biasLabel =
     c.withActuals === 0
@@ -95,6 +99,13 @@ export default async function VisionAdminPage() {
                   contestó, para notar si cambia por debajo.
                 </>
               )}
+            </p>
+          )}
+          {ownLookModel && (
+            <p className="mt-3 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:bg-white/[0.04] dark:text-slate-300">
+              La mirada rápida de cada cuarto (etiquetas, primeros planos y preguntas) usa{' '}
+              <span className="font-mono">{ownLookModel}</span> (<span className="font-mono">OPENAI_SCOUT_MODEL</span>).
+              Esta tabla es solo del análisis que pone los minutos y el precio.
             </p>
           )}
         </div>

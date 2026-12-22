@@ -1,6 +1,6 @@
 /**
- * Before changing OPENAI_VISION_MODEL: does that model take the app's own
- * requests?
+ * Before changing OPENAI_VISION_MODEL or OPENAI_SCOUT_MODEL: does that model
+ * take the app's own requests?
  *
  *   npx tsx scripts/vision-check.ts gpt-6.3-astra
  *
@@ -63,8 +63,9 @@ async function main() {
     console.log('Falta OPENAI_API_KEY. En Replit va en Secrets; en Vercel, en Environment Variables.');
     process.exit(1);
   }
-  // The scan reads the setting, as it does in production.
+  // The scan reads the settings, as it does in production: its own first.
   process.env.OPENAI_VISION_MODEL = model;
+  process.env.OPENAI_SCOUT_MODEL = model;
   const { visionLlmAnalyzer } = await import('../lib/vision/analyzer');
   const { scoutRoom } = await import('../lib/vision/scout');
   const frame = plainFrame();
@@ -101,7 +102,11 @@ async function main() {
     console.log('Mirada rápida: RECHAZADA. El error de OpenAI está en la línea [scout] de arriba.');
   }
 
-  console.log(ok ? 'Este modelo acepta las peticiones de la app.' : 'No cambies OPENAI_VISION_MODEL a este modelo todavía.');
+  console.log(
+    ok
+      ? 'Este modelo acepta las peticiones de la app.'
+      : 'No cambies OPENAI_VISION_MODEL ni OPENAI_SCOUT_MODEL a este modelo todavía.',
+  );
   process.exit(ok ? 0 : 1);
 }
 
