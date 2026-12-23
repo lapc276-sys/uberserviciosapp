@@ -2,8 +2,6 @@ import type { QuoteResult } from './quote';
 import { getService } from './config/services';
 import { sendEmail, bookingConfirmationEmail } from './email';
 import { sendSms } from './sms';
-import { createInvoiceForBooking } from './stripe';
-import { createInvoice } from './data';
 import { site } from './config/site';
 
 /**
@@ -31,10 +29,11 @@ export interface BookingPayload {
 }
 
 export async function runBookingAutomations(payload: BookingPayload): Promise<void> {
+  // No invoice here: the customer pays after the service, and the invoice is
+  // made when the job is marked done (lib/bookings/invoice.ts).
   const steps = [
     sendConfirmationEmail,
     sendConfirmationSms,
-    createBookingInvoice,
     addToCalendar,
     offerToPros,
   ];
@@ -64,29 +63,6 @@ async function sendConfirmationSms(p: BookingPayload) {
   const service = getService(p.serviceSlug);
   const body = `${site.name}: You're booked! ${service?.shortName ?? 'Cleaning'} on ${p.date} at ${p.time}. Ref ${p.bookingId}. We'll remind you before. Reply or call ${site.phone}.`;
   await sendSms(p.phone, body);
-}
-
-async function createBookingInvoice(p: BookingPayload) {
-  const service = getService(p.serviceSlug);
-  const amount = p.quote ? Math.round((p.quote.low + p.quote.high) / 2) : service?.pricing.base ?? 0;
-  try {
-    const stripeInvoice = await createInvoiceForBooking({
-      ref: p.bookingId,
-      email: p.email,
-      name: p.name,
-      serviceName: service?.name ?? 'Cleaning',
-      amount,
-    });
-    // Persist the invoice record (with Stripe id when Stripe is configured).
-    await createInvoice({
-      ref: p.bookingId,
-      amount: stripeInvoice?.amount ?? amount * 100,
-      stripeId: stripeInvoice?.invoiceId,
-      status: stripeInvoice ? 'SENT' : 'DRAFT',
-    });
-  } catch (err) {
-    console.error('[automation:invoice] error', err);
-  }
 }
 
 async function addToCalendar(p: BookingPayload) {

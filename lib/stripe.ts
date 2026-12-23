@@ -2,8 +2,9 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 
 /**
  * Stripe via REST (no SDK dependency; consistent with our other integrations).
- * Env-gated: dry-run without STRIPE_SECRET_KEY. Because our model charges after
- * the service, we create a hosted invoice due shortly after booking.
+ * Env-gated: dry-run without STRIPE_SECRET_KEY. Our model charges after the
+ * service: the hosted invoice is made when the job is marked done
+ * (lib/bookings/invoice.ts), not when it is booked.
  */
 export const isStripeConfigured = Boolean(process.env.STRIPE_SECRET_KEY);
 
@@ -50,6 +51,13 @@ export interface StripeInvoiceResult {
   amount: number; // cents
 }
 
+/**
+ * The invoice for a finished job. Draft first, then its line on it, then
+ * finalized: a line created before its invoice ("pending") is left out of it
+ * on Stripe API versions since 2022-08-01, and the invoice went out at $0.
+ * Every call is keyed by the booking ref, so a retry or a second "Completed"
+ * cannot make a second invoice.
+ */
 export async function createInvoiceForBooking(p: {
   ref: string;
   email: string;
@@ -57,26 +65,40 @@ export async function createInvoiceForBooking(p: {
   serviceName: string;
   amount: number; // USD dollars
 }): Promise<StripeInvoiceResult | null> {
-  if (!isStripeConfigured) {
+  if (!stripeEnabled()) {
     if (process.env.NODE_ENV !== 'production') console.log(`[stripe] (dry-run) invoice for ${p.ref}: $${p.amount}`);
     return null;
   }
 
   const cents = Math.round(p.amount * 100);
-  const customer = await stripe('/customers', { email: p.email, name: p.name, 'metadata[ref]': p.ref });
-  await stripe('/invoiceitems', {
-    customer: customer.id,
-    amount: String(cents),
-    currency: 'usd',
-    description: `${p.serviceName} — Klaudy booking ${p.ref}`,
-  });
-  const invoice = await stripe('/invoices', {
-    customer: customer.id,
-    collection_method: 'send_invoice',
-    days_until_due: '1',
-    'metadata[ref]': p.ref,
-  });
-  const finalized = await stripe(`/invoices/${invoice.id}/finalize`, {});
+  const customer = await stripe(
+    '/customers',
+    { email: p.email, name: p.name, 'metadata[ref]': p.ref },
+    `booking_customer_${p.ref}`,
+  );
+  const invoice = await stripe(
+    '/invoices',
+    {
+      customer: customer.id,
+      collection_method: 'send_invoice',
+      days_until_due: '1',
+      'metadata[ref]': p.ref,
+      'metadata[kind]': 'booking',
+    },
+    `booking_invoice_${p.ref}`,
+  );
+  await stripe(
+    '/invoiceitems',
+    {
+      customer: customer.id,
+      invoice: invoice.id,
+      amount: String(cents),
+      currency: 'usd',
+      description: `${p.serviceName} — Klaudy booking ${p.ref}`,
+    },
+    `booking_item_${p.ref}`,
+  );
+  const finalized = await stripe(`/invoices/${invoice.id}/finalize`, {}, `booking_finalize_${p.ref}`);
 
   return {
     invoiceId: finalized.id,

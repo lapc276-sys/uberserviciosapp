@@ -195,7 +195,7 @@ Las cotizaciones de demostración (sin `OPENAI_API_KEY`) salen en la lista pero 
    - `STRIPE_WEBHOOK_SECRET` = `whsec_…`
 6. Vuelve a publicar.
 
-✅ **Resultado:** cada reserva genera una **factura de Stripe** automática; al pagarse se marca PAID en tu panel.
+✅ **Resultado:** cuando marcas un trabajo como **COMPLETED** en `/admin/bookings`, se genera su **factura de Stripe** (el cliente paga después del servicio, como dice la web); al pagarse se marca PAID en tu panel. La factura la envía Stripe por correo según la configuración de facturas de tu cuenta: haz una reserva de prueba en modo test, márcala como hecha y comprueba que el correo llega.
 
 Y la **política de cancelación** empieza a cobrar:
 - al reservar, el cliente guarda una tarjeta en la página de Stripe, sin que

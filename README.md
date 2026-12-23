@@ -167,10 +167,10 @@ video → frames (in-browser) → vision model → rooms + objects + soil scores
 
 
 **Phase 3 — Payments & messaging automation** ✅
-- **Stripe** (`lib/stripe.ts`): hosted invoice created per booking; `/api/stripe/webhook` verifies signatures and reconciles paid invoices
+- **Stripe** (`lib/stripe.ts`): hosted invoice created when a job is marked done (`lib/bookings/invoice.ts`; the customer pays after the service); `/api/stripe/webhook` verifies signatures and reconciles paid invoices
 - **Resend** (`lib/email.ts`): branded HTML confirmation, reminder and review-request emails
 - **Twilio** (`lib/sms.ts`): SMS confirmations and reminders
-- **Automation pipeline** (`lib/automations.ts`) now fires real email + SMS + invoice on every booking (env-gated, dry-run without keys)
+- **Automation pipeline** (`lib/automations.ts`) now fires real email + SMS on every booking (env-gated, dry-run without keys); the invoice waits for the job to be done
 - **Time-based automations** via `/api/cron/reminders` (hourly: a Replit scheduled task running `npm run cron:reminders`, or Vercel Cron): 24h + 2h reminders and post-service review requests, each guarded by a per-booking flag so it fires exactly once
 - Verified: booking → 24h reminder + review request sent once; second run is a no-op (idempotent); Stripe webhook rejects bad signatures (400)
 

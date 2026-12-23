@@ -14,7 +14,7 @@ const faqs = [
   { q: 'Are cleaners insured and background-checked?', a: 'Yes. Every Klaudy pro is background-checked, vetted and covered by insurance. Your satisfaction is guaranteed.' },
   { q: 'Do I need to be home during the cleaning?', a: 'No. You can share entry instructions once and we handle the rest. You’ll receive before/after photos.' },
   { q: 'What is your cancellation policy?', a: 'You can reschedule or cancel free up to 24 hours before your appointment, from the link in your confirmation. With less than 24 hours to go you can move the date once for free; cancelling then, or if we cannot get in, costs half of your quote’s lowest price. You see the exact amount and sign it when you book.' },
-  { q: 'How do I pay?', a: 'We accept all major credit and debit cards through secure checkout. You’re only charged after the service is completed.' },
+  { q: 'How do I pay?', a: 'When the job is done we email you an invoice, which you can pay with any major credit or debit card. Nothing is charged when you book.' },
   { q: 'Do you offer recurring cleaning discounts?', a: 'Yes — weekly saves 20%, bi-weekly 15%, and monthly 10% compared to one-time pricing.' },
   { q: 'What areas do you serve?', a: 'We currently serve several Florida metros and are expanding quickly. Check the Areas We Serve page or ask our assistant.' },
   { q: 'What if I’m not satisfied?', a: 'We offer a satisfaction guarantee. If something isn’t right, tell us within 24 hours and we’ll re-clean the area at no cost.' },

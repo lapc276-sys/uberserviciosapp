@@ -800,6 +800,31 @@ Todo está en `lib/bookings/`.
   cualquier teléfono. La fila del código de promoción pide unos 340 px; ahora
   se encoge (`grid-cols-1`, `min-w-0`).
 
+### La factura se manda con el trabajo hecho
+
+Decisión del dueño (23 dic 2026). Toda la web dice "solo se cobra después del
+servicio", pero la factura salía al reservar, con vencimiento al día
+siguiente. Y en una cuenta nueva de Stripe salía en $0: la línea se creaba
+antes que la factura, y desde la versión 2022-08-01 de la API una línea suelta
+no entra en la factura.
+
+- **Se crea al marcar el trabajo COMPLETED** en `/admin/bookings`
+  (`lib/bookings/invoice.ts`), en el mismo sitio que el pago al limpiador.
+- **Una vez por reserva.** Si ya existe, no se crea otra, y cada llamada a
+  Stripe lleva una clave de idempotencia de la reserva.
+- **Primero la factura, después su línea dentro de ella**, y al final se
+  finaliza. Hay un test, y quitar `invoice` de la línea lo hace fallar.
+- **La cantidad es la de antes** (el punto medio de la cotización) **menos la
+  promoción** que vio el cliente. Antes no la restaba.
+- **La tarjeta guardada al reservar no se usa para esto**: el cliente la
+  autorizó solo para el cargo por cancelación tardía.
+- Las facturas de reservas anteriores se siguen anulando al cancelar
+  (`settleBookingInvoice`).
+- La envía Stripe por correo, según la configuración de facturas de la cuenta.
+  Hay que comprobarlo con una reserva de prueba en modo test.
+- **Por decidir:** el impuesto. El formulario enseña el precio con el impuesto
+  incluido, y la factura cobra el punto medio sin impuesto, como antes.
+
 ### Dos idiomas completos, no veinte a medias
 
 El recorrido habla y entiende **español e inglés** (`lib/capture/lang.ts`,

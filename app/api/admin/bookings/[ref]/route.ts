@@ -29,18 +29,22 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ ref: s
   if (!parsed.success) return NextResponse.json({ error: 'Invalid input' }, { status: 422 });
 
   let payout: { paid: boolean; amount: number; reason?: string } | undefined;
+  let invoice: { status: string } | undefined;
 
   if (parsed.data.status) {
     await updateBookingStatus(ref, parsed.data.status);
 
-    // Completing a job is what triggers the pro's earnings. issuePayout is
-    // idempotent, so re-marking a job complete never pays twice.
+    // Completing a job is what triggers the pro's earnings, and the
+    // customer's invoice: they pay after the service. Both are idempotent, so
+    // re-marking a job complete never pays or invoices twice.
     if (parsed.data.status === 'COMPLETED') {
       const booking = await getBookingByRef(ref);
       if (booking) {
         const { issuePayout } = await import('@/lib/payouts');
         const result = await issuePayout(booking);
         payout = { paid: result.paid, amount: result.amount, reason: result.reason };
+        const { invoiceAfterService } = await import('@/lib/bookings/invoice');
+        invoice = await invoiceAfterService(booking);
       }
     }
   }
@@ -69,5 +73,5 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ ref: s
     return NextResponse.json({ ok: true, offeredTo: result.offered.map((p) => p.name) });
   }
 
-  return NextResponse.json({ ok: true, payout });
+  return NextResponse.json({ ok: true, payout, invoice });
 }

@@ -20,7 +20,11 @@ export default function TermsPage() {
       <h2>Services</h2>
       <p>{site.name} connects you with vetted, insured cleaning professionals. Prices shown are estimates that may adjust based on actual home condition and scope.</p>
       <h2>Bookings & payment</h2>
-      <p>Payment is authorized at booking and charged after service completion. Recurring plans continue until canceled.</p>
+      <p>
+        You pay after the service: when the job is done we email you an invoice, which you can pay by card. Nothing is
+        charged when you book. The card you save at booking is used only for the late-cancellation fee below.
+        Recurring plans continue until canceled.
+      </p>
       <h2>Cancellations</h2>
       <p>
         You may reschedule or cancel free of charge up to 24 hours before your appointment, from the link in your
