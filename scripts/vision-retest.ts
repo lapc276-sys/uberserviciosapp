@@ -1,13 +1,19 @@
 /**
- * Repetition and resolution test for the vision model — see lib/vision/retest.ts.
+ * Repetition, resolution and model tests for the vision model — see lib/vision/retest.ts.
  *
  *   npx tsx scripts/vision-retest.ts --analysis <VisionAnalysis id> [--runs 5]
  *   npx tsx scripts/vision-retest.ts --dir <folder of .jpg/.png> [--captions captions.json] [--service deep-cleaning]
+ *
+ * The old model against the app's, with photos straight from a phone:
+ *
+ *   npx tsx scripts/vision-retest.ts --dir <folder> --edge 512 --conditions base --against gpt-4o --runs 3 --service house-cleaning
  *
  * Options:
  *   --runs N             calls per condition (default 5)
  *   --conditions a,b     any of base, high-detail, edge-384, edge-256 (default: all four)
  *   --model NAME         ask for a different model than OPENAI_VISION_MODEL (comparing snapshots)
+ *   --against NAME       also ask this model, and say where the difference in minutes comes from
+ *   --edge N             first shrink every photo to N px, as the app does with 512 before sending it
  *   --out FILE           where the JSON report goes (default retest-<analysis or folder>-<time>.json)
  *   --dry-run            say what would be sent and what it costs in calls, and stop
  *
@@ -25,6 +31,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { userInfo } from 'node:os';
+import type { RawRoomObservation } from '../lib/vision/types';
 
 type Args = Record<string, string | boolean>;
 
@@ -49,18 +56,22 @@ function die(message: string): never {
   process.exit(1);
 }
 
+/**
+ * Fitted into a square, not scaled to the size in the header: a photo taken
+ * upright is stored lying down with a note to turn it, ffmpeg turns it first,
+ * and the header's width and height would then squash it.
+ */
+const FIT = (edge: number) => `scale=${edge}:${edge}:force_original_aspect_ratio=decrease`;
+
 /** Shrinks a frame so its long edge is `edge`. Null when it is already that small: never enlarged. */
 export function makeResize(imageSize: (url: string) => { width: number; height: number } | null) {
   return (frame: string, edge: number): string | null => {
     const size = imageSize(frame);
     if (!size || Math.max(size.width, size.height) <= edge) return null;
-    const scale = edge / Math.max(size.width, size.height);
-    const w = Math.max(1, Math.round(size.width * scale));
-    const h = Math.max(1, Math.round(size.height * scale));
     const input = Buffer.from(frame.slice(frame.indexOf(',') + 1), 'base64');
     const out = spawnSync(
       'ffmpeg',
-      ['-loglevel', 'error', '-f', 'image2pipe', '-i', 'pipe:0', '-vf', `scale=${w}:${h}`, '-q:v', '4', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1'],
+      ['-loglevel', 'error', '-f', 'image2pipe', '-i', 'pipe:0', '-vf', FIT(edge), '-q:v', '4', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1'],
       { input, maxBuffer: 50_000_000 },
     );
     if (out.error) die(`ffmpeg is needed for the edge-* conditions: ${out.error.message}`);
@@ -91,6 +102,10 @@ async function main() {
   const unknown = names.filter((n) => !CONDITIONS[n]);
   if (unknown.length) die(`Unknown condition: ${unknown.join(', ')}. Use: ${Object.keys(CONDITIONS).join(', ')}`);
   const conditions = names.map((n) => CONDITIONS[n]);
+  if (typeof args.against === 'string') {
+    if (!names.includes('base')) die('--against compares with the app\'s own model: add base to --conditions.');
+    conditions.push({ name: args.against, detail: 'low', model: args.against });
+  }
 
   let frames: string[] = [];
   let captions: string[] | undefined;
@@ -147,6 +162,10 @@ async function main() {
     die('Say where the frames are: --analysis <id> or --dir <folder>. See the top of this file.');
   }
 
+  const resize = makeResize(imageSize);
+  const edge = Number(args.edge);
+  if (edge > 0) frames = frames.map((f) => resize(f, edge) ?? f);
+
   const sizes = frames.map(imageSize).filter(Boolean) as { width: number; height: number }[];
   const edges = sizes.map((s) => Math.max(s.width, s.height));
   console.log(
@@ -158,12 +177,15 @@ async function main() {
   if (!process.env.OPENAI_API_KEY) die('OPENAI_API_KEY is not set. On Replit it lives in Secrets; this test only means something against the real model.');
 
   const model = typeof args.model === 'string' ? args.model : undefined;
+  const price = (rooms: RawRoomObservation[]) =>
+    buildAnalysis(rooms, { serviceSlug, source: 'vision-llm', depthChoices }).totalMinutes;
   const report = await runRetest(
     { conditions, runs, frames, captions },
     {
-      resize: makeResize(imageSize),
+      resize,
+      price,
       analyze: async (sent, condition) => {
-        const out = await visionLlmAnalyzer.analyze({ frames: sent, captions, serviceSlug, detail: condition.detail, model });
+        const out = await visionLlmAnalyzer.analyze({ frames: sent, captions, serviceSlug, detail: condition.detail, model: condition.model ?? model });
         if (out.rooms.length === 0) throw new Error(out.warnings.join(' ') || 'no rooms');
         return buildAnalysis(out.rooms, {
           serviceSlug,

@@ -18,7 +18,7 @@ import type { CaptureStep } from '@/lib/capture/guide';
 import { readJson } from '@/lib/http';
 import { THUMBNAIL_EDGE_PX } from '@/lib/vision/archive';
 import { RoomSize } from '@/components/pilot/RoomSize';
-import { APPA_LEVELS } from '@/lib/vision/appa';
+import { APPA_LEVELS, WEAR_RULE_ES } from '@/lib/vision/appa';
 import {
   LABEL_PROTOCOL, LEVELS, agreement as agreementOf, isComplete, levelFromSpoken, levelOf, pairRooms,
   ratedCount, soilFromLevels, type Agreement, type CompleteLevels, type Level, type RoomLevels,
@@ -634,6 +634,9 @@ export function PilotCapture({ capturedBy }: { capturedBy: string }) {
                   ? 'Lo que marcaste antes de ver a la IA es la etiqueta y ya no se cambia. Si al ver esto cambiarías algo, escríbelo en las notas del final.'
                   : 'Elige el nivel de cada cosa como la ves tú. Lo que dijo la IA se enseña después, para comparar. Sé honesto, no amable.'}
               </p>
+              {/* In the open, not under "Qué es cada nivel": the model is told
+                  this on every look, so the person has to have read it too. */}
+              {!revealed && <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">{WEAR_RULE_ES}</p>}
             </div>
 
             {predicted.warnings.length > 0 && (

@@ -311,26 +311,30 @@ Opcional en **Replit → Secrets**:
 1. Entra a **[platform.openai.com](https://platform.openai.com)** → crea cuenta → **Billing** → añade $5–10 de crédito.
 2. **API Keys → Create new secret key** → copia (`sk-…`).
 3. En **Replit → Secrets**: `OPENAI_API_KEY` = `sk-…` → vuelve a publicar.
-4. **Fija el modelo.** Después de la primera cotización real, abre
-   **/admin/vision → «Qué modelo respondió»**. La primera fila dice qué modelo
-   contestó de verdad, con fecha (por ejemplo `gpt-4o-2024-08-06`). Copia ese
-   nombre en Secrets como `OPENAI_VISION_MODEL` y vuelve a publicar.
-   `gpt-4o` a secas es un nombre que OpenAI puede cambiar de modelo sin
-   avisar, y entonces el mismo cuarto empieza a dar otro precio. El panel te
-   avisa mientras no esté fijado.
-5. **Antes de probar otro modelo** (por ejemplo `gpt-6.3-astra`), en la Shell:
+4. **No hace falta elegir modelo.** La app usa `gpt-6.1-terra` para mirar las
+   fotos y para el chat. Si en Secrets (o en Vercel → *Settings → Environment
+   Variables*) tienes `OPENAI_VISION_MODEL`, `OPENAI_SCOUT_MODEL` u
+   `OPENAI_MODEL` con un nombre que empieza por `gpt-4o`, **bórralo** y vuelve
+   a publicar: OpenAI apaga esos modelos el **14 de enero de 2027**. Si se te
+   olvida no se rompe nada, porque ese día empieza a contestar
+   `gpt-6.1-terra`; **/admin/vision** te lo avisa mientras tanto.
+5. **Los precios de la cámara suben con el modelo nuevo**: con las mismas
+   fotos da entre un 25 y un 40 % más de minutos que `gpt-4o`. La mitad son
+   cosas que el otro no nombraba, y la otra mitad, que es más severo con la
+   suciedad, también con lo que ya está limpio. No compares una cotización de
+   antes con una de ahora. En **/admin/vision → «Qué modelo respondió»** se ve
+   cuál hizo cada una.
+6. **Antes de probar otro modelo** (por ejemplo `gpt-6.3-astra`), en la Shell:
    `npx tsx scripts/vision-check.ts gpt-6.3-astra`. Dice si ese modelo acepta
    las peticiones de la app. Si dice que no, **no lo pongas**: ningún cliente
-   recibiría precio. Y aunque diga que sí, falta comparar con fotos reales si
-   ve mejor que el actual, antes de cambiarlo para los clientes.
-6. **Para ver «Lo que vi»** (las etiquetas sobre las fotos de cada cuarto):
-   pon `OPENAI_SCOUT_MODEL` = `gpt-6.3-astra` (en Vercel → *Settings →
-   Environment Variables*; en Replit → Secrets) y vuelve a publicar. Solo
-   cambia la mirada rápida de cada cuarto: las etiquetas, qué primeros planos
-   pide y qué pregunta. Los minutos y el precio siguen saliendo de
-   `OPENAI_VISION_MODEL`. Con GPT-4o las etiquetas no salen porque las pone
-   todas en el centro de la foto. Astra tarda unos 5 segundos en mirar cada
-   cuarto, en vez de unos 2.
+   recibiría precio. Si dice que sí, compara con fotos cuánto cambian los
+   minutos y por qué:
+   ```bash
+   npx tsx scripts/vision-retest.ts --dir <carpeta con fotos> --edge 512 --conditions base --against gpt-6.3-astra --runs 3
+   ```
+   `OPENAI_SCOUT_MODEL` cambia solo la mirada rápida de cada cuarto (las
+   etiquetas de «Lo que vi», los primeros planos y las preguntas), sin tocar
+   los minutos.
 
 ✅ **Resultado:**
 - La **cotización por cámara** pasa de demostración a inspección real: la IA
@@ -543,8 +547,7 @@ demostración. Son cuatro cosas, y ninguna necesita Secrets nuevos.
    muestra del piloto). En la pestaña **Shell**: `npm run db:push`.
 2. **Cada precio guarda con qué se hizo.** No hay que hacer nada: el modelo
    que contestó, la versión del prompt, los ajustes y las tablas de tiempo se
-   guardan solos con cada análisis. Lo ves en **/admin/vision**. Fija el
-   modelo como dice el Paso 9.
+   guardan solos con cada análisis. Lo ves en **/admin/vision**.
 3. **Piloto a ciegas.** En **/pilot**, el limpiador califica cada cuarto del 1
    al 5 **antes** de ver lo que dijo la IA, y después la comparación. Lo que
    marcó a ciegas es la etiqueta y ya no se cambia. Tampoco se enseña la

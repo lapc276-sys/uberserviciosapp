@@ -163,8 +163,9 @@ interface Candidate {
  *   - not any of them when every place is the same point. Asked where things
  *     are, GPT-4o answered the middle of the frame for all of them (21 dec
  *     2026), and copied the example's numbers when the prompt had some;
- *     gpt-6.3-astra put the burners, the oven door and the drawer where they
- *     are. Labels piled on one point say nothing, so they are not drawn;
+ *     gpt-6.3-astra and gpt-6.1-terra put the burners, the oven door and the
+ *     drawer where they are. Labels piled on one point say nothing, so they
+ *     are not drawn;
  *   - two on the very same point keep the heavier one, and a frame keeps its
  *     MAX_TAGS_PER_FRAME heaviest.
  *

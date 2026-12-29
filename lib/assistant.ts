@@ -2,6 +2,8 @@ import { services } from './config/services';
 import { cities } from './config/cities';
 import { site } from './config/site';
 import { calculateQuote } from './quote';
+import { DEFAULT_MODEL, askModel } from './vision/models';
+import { FREE_CANCEL_HOURS } from './bookings/policy';
 
 /**
  * The Klaudy assistant brain — shared by every channel (web chat, WhatsApp,
@@ -34,6 +36,7 @@ Company facts:
 - Phone: ${site.phone} · Email: ${site.email} · Hours: ${site.hours}
 - Licensed & insured, background-checked pros, satisfaction guaranteed.
 - Payment: all major cards via secure checkout. Recurring plans get up to 20% off.
+- Cancelling or changing the date: free up to ${FREE_CANCEL_HOURS} hours before the cleaning. With less than that, the date can be changed once for free, and cancelling costs half the lowest price in the quote, as signed when booking. The customer does both from the booking link in their confirmation.
 - Service areas: ${areas}.
 
 Services & starting prices:
@@ -79,7 +82,7 @@ export function fallbackReply(userText: string): string {
     return `We accept all major cards through secure checkout. You're only charged after the service. Ready to book? → ${site.url}/book`;
   }
   if (t.includes('cancel') || t.includes('reschedul') || t.includes('reagend')) {
-    return `No problem — you can reschedule or cancel free up to 24 hours before your appointment from your confirmation email or by calling ${site.phone}.`;
+    return `No problem — you can reschedule or cancel free up to ${FREE_CANCEL_HOURS} hours before your appointment from your confirmation email or by calling ${site.phone}. After that you can still change the date once for free, but cancelling costs half the lowest price you were quoted.`;
   }
   return `I can help with quotes, availability and booking for cleaning services. Tell me the service and your home size, or book instantly at ${site.url}/book. You can also reach us at ${site.phone}.`;
 }
@@ -101,18 +104,17 @@ export async function generateReply(
   }
 
   try {
-    const res = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({
-        model: process.env.OPENAI_MODEL ?? 'gpt-4o-mini',
-        temperature: 0.5,
-        max_tokens: 350,
+    const { res } = await askModel({
+      apiKey,
+      model: process.env.OPENAI_MODEL?.trim() || DEFAULT_MODEL,
+      fallback: DEFAULT_MODEL,
+      wanted: { temperature: 0.5, maxTokens: 350, effort: 'none' },
+      body: {
         messages: [
           { role: 'system', content: buildSystemPrompt(channel) },
           ...trimmed.map((m) => ({ role: m.role, content: m.content })),
         ],
-      }),
+      },
     });
     if (!res.ok) throw new Error(`OpenAI ${res.status}`);
     const data = await res.json();

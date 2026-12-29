@@ -12,7 +12,7 @@ import { OBJECT_TIME_COST } from './model';
 import { coerceTidying, DISHES_RULE } from './tidying';
 import { damagePromptSection, knownDamage } from './damage';
 import { ISSUES, coerceConditions, type ObjectCondition } from './remarks';
-import { samplingFor } from './models';
+import { DEFAULT_MODEL, askModel } from './models';
 
 /**
  * A quick look at one room, mid-walkthrough, so the next question can be
@@ -224,19 +224,18 @@ export function coerceScout(parsed: unknown, frameCount = MAX_SCOUT_FRAMES): Sco
  * The quick look's model: OPENAI_SCOUT_MODEL, or the final analysis's when
  * that is unset or empty (never a request for a model called "").
  *
- * Its own setting since 22 dec 2026 (owner's decision). Only a model that can
- * place things makes «Lo que vi» appear (tags.ts), and that one is
- * gpt-6.3-astra, which has not been compared with GPT-4o for pricing yet.
- * Separate, the labels, the close-ups and the questions can use Astra while
- * the analysis that sets the minutes stays on GPT-4o.
+ * Its own setting since 22 dec 2026 (owner's decision), so a model that places
+ * things could draw «Lo que vi» (tags.ts) while GPT-4o kept setting the
+ * minutes. Terra does both, so by default there is one model again; the
+ * setting stays for trying another one here without touching a price.
  *
- * What it changes: what is asked and what is said ("Veo unas 26 piezas") come
- * from this model; what is charged comes from the final analysis. Two looks
- * could always disagree — a "sí" the final analysis cannot charge is shown on
- * the job report — and two models disagree more often.
+ * What a second model changes: what is asked and what is said ("Veo unas 26
+ * piezas") come from it; what is charged comes from the final analysis. Two
+ * looks could always disagree — a "sí" the final analysis cannot charge is
+ * shown on the job report — and two models disagree more often.
  */
 export function scoutModel(): string {
-  return process.env.OPENAI_SCOUT_MODEL?.trim() || process.env.OPENAI_VISION_MODEL?.trim() || 'gpt-4o';
+  return process.env.OPENAI_SCOUT_MODEL?.trim() || process.env.OPENAI_VISION_MODEL?.trim() || DEFAULT_MODEL;
 }
 
 /**
@@ -264,20 +263,24 @@ export async function scoutRoom(
       ? frames
       : Array.from({ length: MAX_SCOUT_FRAMES }, (_, i) => frames[Math.round((i * (frames.length - 1)) / (MAX_SCOUT_FRAMES - 1))]);
 
-  // Asked the way its family takes it (models.ts).
-  const model = scoutModel();
-  // 1000, not 800, since each object also carries where it is: a reply cut off
-  // mid-list is no reply at all, and the room falls back to the fixed script.
-  const sampling = samplingFor(model, { temperature: 0.1, maxTokens: 1000 });
-
   try {
-    const res = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+    const { res } = await askModel({
+      apiKey,
+      model: scoutModel(),
+      fallback: DEFAULT_MODEL,
+      wanted: {
+        temperature: 0.1,
+        // 1000, not 800, since each object also carries where it is: a reply cut
+        // off mid-list is no reply at all, and the room falls back to the fixed
+        // script.
+        maxTokens: 1000,
+        // Somebody is standing in a doorway, and the walkthrough stops waiting
+        // after 12 s (LOOK_TIMEOUT_MS).
+        effort: 'none',
+        fast: true,
+      },
       signal: options.signal,
-      body: JSON.stringify({
-        model,
-        ...sampling.request,
+      body: {
         response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: SYSTEM_PROMPT },
@@ -299,7 +302,7 @@ export async function scoutRoom(
             ],
           },
         ],
-      }),
+      },
     });
 
     if (!res.ok) {

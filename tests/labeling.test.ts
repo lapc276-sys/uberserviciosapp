@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { visionLlmAnalyzer } from '../lib/vision/analyzer';
+import { WEAR_RULE, WEAR_RULE_ES } from '../lib/vision/appa';
 import {
   LEVELS,
   agreement,
@@ -42,6 +45,29 @@ function analysis(rooms: RoomAnalysis[]): PropertyAnalysis {
     warnings: [],
   };
 }
+
+test('the model and the person who scores are told the same: wear is not soil', async () => {
+  const realFetch = globalThis.fetch;
+  const savedKey = process.env.OPENAI_API_KEY;
+  let told = '';
+  process.env.OPENAI_API_KEY = 'sk-test';
+  globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
+    told = JSON.parse(String(init?.body)).messages[0].content;
+    return new Response(JSON.stringify({ choices: [{ message: { content: '{"rooms":[]}' } }] }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    await visionLlmAnalyzer.analyze({ frames: ['data:image/jpeg;base64,AAAA'], serviceSlug: 'house-cleaning' });
+  } finally {
+    globalThis.fetch = realFetch;
+    if (savedKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = savedKey;
+  }
+  assert.ok(told.includes(WEAR_RULE), 'the analysis is not told');
+
+  // People read it on the pilot screen and, word for word, in the guide.
+  assert.match(readFileSync('components/pilot/PilotCapture.tsx', 'utf8'), /\{WEAR_RULE_ES\}/);
+  assert.ok(readFileSync('docs/ANOTACION.md', 'utf8').replace(/\s+/g, ' ').includes(WEAR_RULE_ES), 'the guide says something else');
+});
 
 test('a spoken 1 to 5 is a level; a bigger number is the old 0–100 way of speaking', () => {
   assert.equal(levelFromSpoken(3), 3);

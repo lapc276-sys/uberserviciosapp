@@ -66,8 +66,15 @@ tres minutos y vuelve, son **dos filas**.
 | `interrupciones` | Paradas de 5 s o más, `inicio-fin`, separadas con `;` | `3:00-3:30; 7:10-7:25` |
 | `esperas` | Esperando a que actúe un producto | `5:00-6:00` |
 | `herramientas` | Lo que toca el objeto, separado con comas | `esponja, desengrasante` |
-| `nivel_antes` | Suciedad del objeto ANTES de empezar, 1 a 5 | `4` |
+| `nivel_antes` | Suciedad del objeto ANTES de empezar, 1 a 5. El desgaste no cuenta (abajo) | `4` |
 | `notas` | Lo que no cabe arriba | `grasa vieja en las perillas` |
+
+### Nivel de suciedad
+Califica solo lo que una limpieza quitaría. El desgaste no es suciedad: metal
+quemado por el calor, rayones, acabados amarillentos o saltados, juntas
+desiguales. Tampoco los reflejos ni las sombras. Es la misma regla que se le da
+a la IA (`WEAR_RULE` en `lib/vision/appa.ts`): si cada uno midiera con la suya,
+la comparación mediría las reglas y no la vista.
 
 ### Inicio
 El **primer contacto con intención de limpiar**: el producto cae sobre el

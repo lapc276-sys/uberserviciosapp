@@ -15,7 +15,7 @@ import { MATERIALS, knownMaterials } from './materials';
 import { coerceTidying, DISHES_RULE } from './tidying';
 import { damagePromptSection, knownDamage } from './damage';
 import { coerceFridge, fridgePromptSection } from './fridge';
-import { samplingFor } from './models';
+import { DEFAULT_MODEL, askModel } from './models';
 import { ESTIMATE_VERSION, buildCommit, engineVersion, frameStats, noteServedModel, shortHash } from './provenance';
 
 /**
@@ -112,15 +112,6 @@ function fill(template: string, values: Record<string, string | number>): string
 /** Everything the model is told, as one id. Stored with every analysis. */
 export const PROMPT_VERSION = shortHash({ system: SYSTEM_PROMPT, ...INSTRUCTIONS });
 
-/**
- * The fallback when OPENAI_VISION_MODEL is unset. Left as the alias rather
- * than a dated snapshot on purpose: a snapshot written here would one day be
- * retired by the provider and every quote would fail at once, silently, in a
- * customer's kitchen. The pin belongs in the environment, chosen from the
- * `version` that the stored provenance shows actually answering.
- */
-export const DEFAULT_VISION_MODEL = 'gpt-4o';
-
 function coerceRoomType(value: unknown): RoomType {
   const s = String(value ?? '').toLowerCase().replace(/\s+/g, '_');
   return (ROOM_TYPES as readonly string[]).includes(s) ? (s as RoomType) : 'other';
@@ -214,22 +205,11 @@ export const visionLlmAnalyzer: VisionAnalyzer = {
     const apiKey = process.env.OPENAI_API_KEY;
     if (!apiKey) return { rooms: [], warnings: ['Vision model not configured.'] };
 
-    const model = modelOverride?.trim() || process.env.OPENAI_VISION_MODEL?.trim() || DEFAULT_VISION_MODEL;
-    // Everything in the request that can change the answer, besides the
-    // model and the words. Hashed, so two analyses can be told apart by one id.
-    // Asked the way this model's family takes it (models.ts): for GPT-4o the
-    // config, and so the hash, is exactly what it was before.
-    const sampling = samplingFor(model, {
-      temperature: 0.2,
-      // A seven-room apartment with objects, materials, counts and damage
-      // per room runs past 2000, and a reply cut off mid-JSON prices nothing.
-      maxTokens: 3000,
-    });
-    const config = {
-      ...sampling.config,
-      detail,
-      responseFormat: 'json_object',
-    };
+    // A name given on purpose — a script comparing models — is asked for and
+    // nothing else. One read from the settings may have been retired since
+    // somebody typed it, and then the default answers (askModel).
+    const named = modelOverride?.trim();
+    const asked = named || process.env.OPENAI_VISION_MODEL?.trim() || DEFAULT_MODEL;
 
     // A caption goes immediately before the image it describes. Sending them
     // as one block up front would make the model count positions to pair them
@@ -242,13 +222,20 @@ export const visionLlmAnalyzer: VisionAnalyzer = {
 
     try {
       const started = Date.now();
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({
-          model,
-          ...sampling.request,
-          response_format: { type: config.responseFormat },
+      const { res, model, config: sampling } = await askModel({
+        apiKey,
+        model: asked,
+        fallback: named ? undefined : DEFAULT_MODEL,
+        wanted: {
+          temperature: 0.2,
+          // A seven-room apartment with objects, materials, counts and damage
+          // per room runs past 2000, and a reply cut off mid-JSON prices nothing.
+          maxTokens: 3000,
+          effort: 'low',
+          fast: true,
+        },
+        body: {
+          response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: SYSTEM_PROMPT },
             {
@@ -268,7 +255,7 @@ export const visionLlmAnalyzer: VisionAnalyzer = {
               ],
             },
           ],
-        }),
+        },
       });
 
       if (!res.ok) {
@@ -282,6 +269,10 @@ export const visionLlmAnalyzer: VisionAnalyzer = {
 
       const served = typeof data.model === 'string' ? data.model : undefined;
       noteServedModel(model, served);
+      // Everything in the request that can change the answer, besides the
+      // model and the words. Hashed, so two analyses can be told apart by one
+      // id. For GPT-4o it is exactly what it was before models.ts existed.
+      const config = { ...sampling, detail, responseFormat: 'json_object' };
       const configHash = shortHash(config);
       const provenance: AnalysisProvenance = {
         analyzer: 'vision-llm',
@@ -307,6 +298,7 @@ export const visionLlmAnalyzer: VisionAnalyzer = {
           input: Number.isFinite(data.usage?.prompt_tokens) ? data.usage.prompt_tokens : undefined,
           output: Number.isFinite(data.usage?.completion_tokens) ? data.usage.completion_tokens : undefined,
         },
+        tier: typeof data.service_tier === 'string' ? data.service_tier : undefined,
         latencyMs: Date.now() - started,
         requestId: res.headers.get('x-request-id') ?? undefined,
         at: new Date(started).toISOString(),

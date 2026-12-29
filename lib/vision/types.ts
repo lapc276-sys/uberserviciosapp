@@ -242,6 +242,8 @@ export interface AnalysisProvenance {
   frames: { count: number; captioned: number; longEdgePx?: [number, number] };
   /** Tokens billed, for cost per quote. */
   usage?: { input?: number; output?: number };
+  /** How those tokens were billed: "fast" costs double what "default" does (models.ts). */
+  tier?: string;
   latencyMs?: number;
   /** The provider's id for the request, for a support ticket. */
   requestId?: string;

@@ -185,15 +185,14 @@ let lastServed: string | undefined;
 let warnedFloating = false;
 
 export function noteServedModel(requested: string, served: string | undefined): void {
-  if (!warnedFloating && isFloatingModelName(requested)) {
+  // Only when there is a dated name to pin it to. gpt-6.1-terra and the rest of
+  // gpt-6 have none — the version is in the name itself — and a warning nobody
+  // can act on teaches people to skip the ones they can.
+  if (!warnedFloating && served && isFloatingModelName(requested) && !isFloatingModelName(served)) {
     warnedFloating = true;
     console.warn(
       `[vision] OPENAI_VISION_MODEL is "${requested}", a name the provider can repoint. ` +
-        (served && !isFloatingModelName(served)
-          ? `Pin it to the dated snapshot that answered (${served}) so prices stay reproducible.`
-          : // gpt-6.3-astra has no dated snapshot to pin: the version is in the
-            // name, and the fingerprint in each analysis shows a change underneath.
-            'No dated snapshot answered; each analysis keeps the system fingerprint to notice a change underneath.'),
+        `Pin it to the dated snapshot that answered (${served}) so prices stay reproducible.`,
     );
   }
   if (served && lastServed && served !== lastServed) {

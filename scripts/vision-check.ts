@@ -19,7 +19,7 @@
  */
 
 import { deflateSync } from 'node:zlib';
-import { modelFamily } from '../lib/vision/models';
+import { DEFAULT_MODEL, modelFamily, shutdownDate } from '../lib/vision/models';
 
 /** CRC-32, written out so the script runs on any Node the app runs on. */
 function crc32(bytes: Buffer): number {
@@ -58,7 +58,7 @@ function plainFrame(): string {
 }
 
 async function main() {
-  const model = process.argv[2]?.trim() || process.env.OPENAI_VISION_MODEL?.trim() || 'gpt-4o';
+  const model = process.argv[2]?.trim() || process.env.OPENAI_VISION_MODEL?.trim() || DEFAULT_MODEL;
   if (!process.env.OPENAI_API_KEY) {
     console.log('Falta OPENAI_API_KEY. En Replit va en Secrets; en Vercel, en Environment Variables.');
     process.exit(1);
@@ -71,6 +71,8 @@ async function main() {
   const frame = plainFrame();
 
   console.log(`Modelo: ${model} (${modelFamily(model) === 'classic' ? 'familia de GPT-4o' : 'familia nueva: sin temperatura, con margen para pensar'})`);
+  const off = shutdownDate(model);
+  if (off) console.log(`OpenAI apaga este modelo el ${off}.`);
 
   let ok = true;
   const t0 = Date.now();
@@ -85,7 +87,8 @@ async function main() {
     const u = analysis.provenance.usage;
     console.log(
       `Análisis final: aceptado en ${seconds} s · contestó ${analysis.provenance.version ?? model}` +
-        (u ? ` · ${u.input ?? '?'} tokens de entrada, ${u.output ?? '?'} de salida` : ''),
+        (u ? ` · ${u.input ?? '?'} tokens de entrada, ${u.output ?? '?'} de salida` : '') +
+        (analysis.provenance.tier === 'fast' ? ' · modo rápido' : ''),
     );
   } else {
     ok = false;

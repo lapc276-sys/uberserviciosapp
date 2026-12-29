@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { buildMetadata } from '@/lib/seo';
 import { getCalibration, getEngineUsage } from '@/lib/data';
 import { getTrainingReport } from '@/lib/vision/training';
-import { DEFAULT_VISION_MODEL } from '@/lib/vision/analyzer';
+import { DEFAULT_MODEL, shutdownDate } from '@/lib/vision/models';
 import { scoutModel } from '@/lib/vision/scout';
 import { isFloatingModelName } from '@/lib/vision/provenance';
 import { formatDuration } from '@/lib/vision/estimate';
@@ -20,8 +20,21 @@ export default async function VisionAdminPage() {
   const [c, training, engines] = await Promise.all([getCalibration(), getTrainingReport(), getEngineUsage()]);
   // Only when a model is configured at all: without a key the demo analyzer
   // runs, and there is nothing to pin.
-  const configuredModel = process.env.OPENAI_VISION_MODEL?.trim() || DEFAULT_VISION_MODEL;
-  const pinWarning = process.env.OPENAI_API_KEY && isFloatingModelName(configuredModel) ? configuredModel : null;
+  const configuredModel = process.env.OPENAI_VISION_MODEL?.trim() || DEFAULT_MODEL;
+  // And only when a dated name answered. gpt-6 models have none to pin to.
+  const pinTo =
+    process.env.OPENAI_API_KEY && isFloatingModelName(configuredModel) && engines[0]?.model && !isFloatingModelName(engines[0].model)
+      ? engines[0].model
+      : null;
+  // A setting that names a model OpenAI has said it will switch off. Nothing
+  // breaks that day — the default answers (models.ts) — but the minutes jump.
+  const retiring = process.env.OPENAI_API_KEY
+    ? ['OPENAI_VISION_MODEL', 'OPENAI_SCOUT_MODEL', 'OPENAI_MODEL'].flatMap((name) => {
+        const model = process.env[name]?.trim();
+        const off = model && shutdownDate(model);
+        return off ? [{ name, model, off }] : [];
+      })
+    : [];
   // The quick look can run on its own model (scout.ts); shown only when it does.
   const lookModel = scoutModel();
   const ownLookModel = process.env.OPENAI_API_KEY && lookModel !== configuredModel ? lookModel : null;
@@ -81,24 +94,20 @@ export default async function VisionAdminPage() {
             Cada análisis guarda el modelo que contestó, la versión del prompt y las tablas de tiempo. Dos filas
             seguidas con modelos distintos quieren decir que los números de antes y de después no se comparan.
           </p>
-          {pinWarning && (
+          {retiring.map((r) => (
+            <p key={r.name} className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+              <span className="font-mono">{r.name}</span> es <span className="font-mono">{r.model}</span>, que OpenAI
+              apaga el {new Date(r.off).toLocaleDateString('es', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}.
+              Borra esa variable de entorno para usar <span className="font-mono">{DEFAULT_MODEL}</span>. Si no, desde ese
+              día contesta él de todas formas{r.name === 'OPENAI_VISION_MODEL' ? ', y los minutos no se comparan con los de antes' : ''}.
+            </p>
+          ))}
+          {pinTo && !shutdownDate(configuredModel) && (
             <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
               <span className="font-mono">OPENAI_VISION_MODEL</span> es{' '}
-              <span className="font-mono">{pinWarning}</span>, un nombre que OpenAI puede cambiar de modelo sin avisar.
-              {engines[0]?.model && !isFloatingModelName(engines[0].model) ? (
-                <>
-                  {' '}
-                  Fíjalo al nombre con fecha de la primera fila (<span className="font-mono">{engines[0].model}</span>)
-                  en las variables de entorno.
-                </>
-              ) : (
-                // gpt-6.3-astra and its family have no dated name to pin to.
-                <>
-                  {' '}
-                  OpenAI no da una versión con fecha de este modelo: cada análisis guarda la huella del servidor que
-                  contestó, para notar si cambia por debajo.
-                </>
-              )}
+              <span className="font-mono">{configuredModel}</span>, un nombre que OpenAI puede cambiar de modelo sin avisar.
+              Fíjalo al nombre con fecha de la primera fila (<span className="font-mono">{pinTo}</span>) en las variables de
+              entorno.
             </p>
           )}
           {ownLookModel && (

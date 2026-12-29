@@ -24,7 +24,7 @@ flowchart TD
 
     API["POST /api/vision/analyze"]
     VAL["validateFrames + validateCaptions<br/>≤36 fotos · ≤4 MB · sin IP literales"]
-    VLM["visionLlmAnalyzer<br/>GPT-4o · detail:'low' · 85 tokens/imagen"]
+    VLM["visionLlmAnalyzer<br/>GPT-6.1 Terra · detail:'low' · unos 200 tokens/imagen"]
     EST["buildAnalysis<br/>código determinista, sin IA"]
     PRICE["priceFromAnalysis<br/>tarifas del inquilino"]
 
@@ -255,7 +255,7 @@ flowchart TD
 ```
 
 Un armario ordenado y uno que es un desastre **son la misma fotografía** con las
-puertas cerradas. Ni GPT-4o, ni RF-DETR, ni YOLO, ni un modelo entrenado con un
+puertas cerradas. Ni GPT-6.1 Terra, ni RF-DETR, ni YOLO, ni un modelo entrenado con un
 millón de casas: la información no está en la imagen.
 
 En el trabajo medido eso fue **el 55% de la jornada**.
@@ -289,11 +289,12 @@ pasos que obligan a abrir la puerta.
 | La factura de la reserva: se manda al marcar el trabajo como hecho, una vez, con la promoción restada | `lib/bookings/invoice.ts`, `lib/stripe.ts` (`createInvoiceForBooking`), `app/api/admin/bookings/[ref]/route.ts` |
 | Conteo de la nevera abierta: se guarda, no se cobra | `lib/vision/fridge.ts` |
 | Platos: qué es una pieza (la regla para la IA y para quien cuenta a mano) | `lib/vision/tidying.ts` (`DISHES_RULE`), `docs/ANOTACION.md` |
-| «Lo que vi»: lo que reconoció la mirada rápida, con su etiqueta en su sitio, sin precio ni marcas. Solo sale si el modelo sabe situar las cosas (hoy gpt-6.3-astra; GPT-4o las pone todas en el centro); la tarjeta del cuarto sale siempre | `lib/vision/tags.ts`, `lib/vision/scout.ts`, `components/capture/GuidedCapture.tsx` (`SeenOverview`) |
+| «Lo que vi»: lo que reconoció la mirada rápida, con su etiqueta en su sitio, sin precio ni marcas. Solo sale si el modelo sabe situar las cosas (GPT-6.1 Terra sabe; GPT-4o las ponía todas en el centro); la tarjeta del cuarto sale siempre | `lib/vision/tags.ts`, `lib/vision/scout.ts`, `components/capture/GuidedCapture.tsx` (`SeenOverview`) |
 | «Platos» en el cronómetro, y por qué sin un sí no cuentan en el cuarto | `lib/workers/job.ts`, `lib/workers/pace.ts` (`outsideRoomPrediction`) |
 | Codificación de fotogramas | `lib/vision/frames.ts` |
 | Prompt y llamada al VLM | `lib/vision/analyzer.ts` |
-| Cómo pedirle a cada familia de modelos (GPT-4o o Astra) | `lib/vision/models.ts`, `scripts/vision-check.ts` |
+| Qué modelo contesta, cómo pedírselo a cada familia, y quién contesta si OpenAI lo retira | `lib/vision/models.ts`, `scripts/vision-check.ts` |
+| Las mismas fotos varias veces, o con otro modelo: cuánto cambian los minutos y por qué | `lib/vision/retest.ts`, `scripts/vision-retest.ts` |
 | Constantes de tiempo | `lib/vision/model.ts` |
 | Estimador determinista | `lib/vision/estimate.ts` |
 | Precios | `lib/vision/pricing.ts` |

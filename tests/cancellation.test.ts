@@ -26,6 +26,7 @@ import {
 import { changesFor, hashText, latestSignature } from '../lib/bookings/store';
 import { bookingToken, verifyBookingToken } from '../lib/reports/link';
 import { zonedToInstant } from '../lib/timezone';
+import { buildSystemPrompt, fallbackReply } from '../lib/assistant';
 
 /**
  * The cancellation policy a customer signs (owner's decision, 22 dec 2026):
@@ -476,4 +477,13 @@ test('the customer routes answer 404 to a wrong link, and act on the right one',
   const ok = await call(bookingToken(booking.ref)!);
   assert.equal(ok.status, 200);
   assert.equal((await getBookingByRef(booking.ref))?.status, 'CANCELED');
+});
+
+test('the chat knows the policy: it never says a late cancellation is free', () => {
+  // Asked "me cobran si cancelo mi cita de mañana?", it used to answer "no
+  // cobramos por cancelar" to somebody who had signed that it costs half.
+  for (const text of [buildSystemPrompt('web'), buildSystemPrompt('whatsapp'), fallbackReply('I want to cancel tomorrow')]) {
+    assert.match(text, new RegExp(`free up to ${FREE_CANCEL_HOURS} hours before`));
+    assert.match(text, /costs half the lowest price/);
+  }
 });

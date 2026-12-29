@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
   CONDITIONS,
+  compareModels,
   compareToBase,
+  minutesByCause,
+  modelVerdict,
   runRetest,
   spread,
   summarizeCondition,
@@ -113,6 +116,73 @@ test('the run plan: one call at a time, sizes that cannot shrink are skipped, fa
   assert.match(report.verdict.find((l) => l.startsWith('Detalle alto'))!, /DISTINTA/);
 });
 
+const price = (rooms: RawRoomObservation[]) => buildAnalysis(rooms, { serviceSlug: 'house-cleaning', source: 'vision-llm' }).totalMinutes;
+
+/** A kitchen as one model or another might describe it. */
+function kitchen(over: Partial<RawRoomObservation>): RawRoomObservation[] {
+  return [
+    {
+      type: 'kitchen',
+      confidence: 0.9,
+      objects: [{ name: 'stove', count: 1, confidence: 1 }],
+      materials: [],
+      tidying: { toClear: 4, elsewhere: 0, dishes: 10 },
+      soil: { ...EMPTY_SOIL, grease: 40, clutter: 60 },
+      ...over,
+    },
+  ];
+}
+
+test('the minutes are split by cause, and the parts add up to what is charged', () => {
+  const rooms = kitchen({ materials: [{ name: 'natural_stone', confidence: 0.9 }] });
+  const parts = minutesByCause(rooms, price);
+  assert.equal(Object.values(parts).reduce((s, v) => s + v, 0), price(rooms));
+  assert.ok(parts.base > 0 && parts.soil > 0 && parts.objects > 0 && parts.materials > 0 && parts.tidying > 0, JSON.stringify(parts));
+
+  // Not counted, a room's clutter is priced from its score: that is dirt.
+  const uncounted = minutesByCause(kitchen({ tidying: undefined }), price);
+  assert.equal(uncounted.tidying, 0);
+  assert.ok(uncounted.soil > parts.soil);
+});
+
+test('two models over the same photos: by how much, why, and what only one saw', async () => {
+  const terra = kitchen({
+    objects: [
+      { name: 'stove', count: 1, confidence: 1 },
+      { name: 'range hood', count: 1, confidence: 1 },
+    ],
+    soil: { ...EMPTY_SOIL, grease: 60, clutter: 60 },
+    tidying: { toClear: 4, elsewhere: 0, dishes: 15 },
+  });
+  const asked: (string | undefined)[] = [];
+  const report = await runRetest(
+    { conditions: [CONDITIONS.base, { name: 'gpt-4o', detail: 'low', model: 'gpt-4o' }], runs: 2, frames: ['A'] },
+    {
+      resize: () => null,
+      price,
+      analyze: async (_frames, condition: Condition) => {
+        asked.push(condition.model);
+        return buildAnalysis(condition.model ? kitchen({}) : terra, { serviceSlug: 'house-cleaning', source: 'vision-llm' });
+      },
+    },
+  );
+  assert.deepEqual(asked, [undefined, undefined, 'gpt-4o', 'gpt-4o']);
+  const [gap] = report.models;
+  assert.deepEqual(gap.minutes, { base: price(terra), other: price(kitchen({})) });
+  assert.ok(gap.causes.objects < 0 && gap.causes.soil < 0, 'GPT-4o saw less and scored it cleaner');
+  assert.deepEqual(gap.onlyBase, ['Campana']);
+  assert.deepEqual(gap.onlyOther, []);
+  assert.deepEqual(gap.dishes, { base: 15, other: 10 });
+
+  const text = report.verdict.join('\n');
+  assert.match(text, /gpt-4o: \d+ min; el modelo de la app: \d+ min \(−\d+ %\)/);
+  assert.match(text, /Solo los vio el modelo de la app: Campana\./);
+  assert.doesNotMatch(text, /menos píxeles/, 'another model is not a smaller photo');
+  assert.deepEqual(modelVerdict(gap).at(-1), 'Cuál acierta lo dicen las fotos (¿está de verdad cada cosa?) y el reloj, no esta prueba.');
+
+  assert.equal(compareModels('x', [run('base', 1, null)], [run('x', 1, null)], price), null, 'nothing to compare');
+});
+
 const hasFfmpeg = spawnSync('ffmpeg', ['-version']).status === 0;
 
 test('frames are shrunk to the asked edge with ffmpeg, and never enlarged', { skip: !hasFfmpeg && 'ffmpeg not installed' }, () => {
@@ -126,4 +196,10 @@ test('frames are shrunk to the asked edge with ffmpeg, and never enlarged', { sk
   assert.deepEqual(imageSize(small), { width: 256, height: 192 });
   assert.equal(resize(frame, 512), null, 'already that size');
   assert.equal(resize(frame, 1024), null, 'never enlarged');
+
+  // A phone held upright stores the photo lying down with a note to turn it
+  // (EXIF orientation 6). Scaled to the header's size it came out squashed.
+  const exif = Buffer.from('ffe1002245786966' + '0000' + '4d4d002a00000008' + '0001' + '011200030000000100060000' + '00000000', 'hex');
+  const upright = Buffer.concat([made.stdout.subarray(0, 2), exif, made.stdout.subarray(2)]);
+  assert.deepEqual(imageSize(resize(`data:image/jpeg;base64,${upright.toString('base64')}`, 256)!), { width: 192, height: 256 });
 });

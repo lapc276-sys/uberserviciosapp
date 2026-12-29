@@ -251,10 +251,11 @@ la IA contó como 20–25 platos.
   Astra los contaba en los dos: las mismas ollas se cobraban por moverlas y
   por lavarlas.
 - **Sin ancla.** El prompt decía "un fregadero lleno son 20 a 40". Sin esa
-  frase, en la misma foto GPT-4o cuenta 15 (antes 20–25), las tres veces; Astra
-  cuenta 26. Se quitó igual: un conteo empujado por un número del prompt no se
-  compara con el de una persona. Si el modelo se queda corto con las pilas, se
-  corrige en el código y medido, no devolviendo el ancla.
+  frase, en la misma foto GPT-4o cuenta 15 (antes 20–25), las tres veces; Astra,
+  26; Terra, el de ahora, 20–23. Se quitó igual: un conteo empujado por un
+  número del prompt no se compara con el de una persona. Si el modelo se queda
+  corto con las pilas, se corrige en el código y medido, no devolviendo el
+  ancla.
 - **«Platos» en el cronómetro** (`/pilot/tiempo`) sale en cada cuarto donde la
   IA contó platos, con botón y por voz ("platos" … "termino"; "lavaplatos"
   sigue siendo el lavavajillas). Lo previsto es piezas × `TIDY_SECONDS.dish`
@@ -573,9 +574,11 @@ Ahora:
   inventa una cocina a partir del número de fotos; nunca puede parecer una
   cotización real.
 
-Lo que se ha probado es la lógica, con el modelo simulado
-(`tests/room-check.*`). Que GPT-4o reconozca un coche como `none` es el prompt,
-y solo se comprueba con la clave puesta y un coche de verdad.
+La lógica está probada con el modelo simulado (`tests/room-check.*`), y con
+Terra y fotos hechas con IA (29 dic): un coche filmado como cocina sale `none`
+las seis veces y no llega al precio, y el baño de verdad que iba en la misma
+petición sí. Una oficina filmada como cocina sale como oficina. Falta un coche
+de verdad.
 
 ### Los daños se preguntan, no se cobran
 
@@ -792,6 +795,8 @@ Todo está en `lib/bookings/`.
   justo al cerrarse la ventana parecería una trampa.
 - **Mismo precio, mismo cargo.** No sale de quién es el cliente: ni historial
   ni barrio.
+- **El chat la sabe** (`buildSystemPrompt`). Preguntado "¿me cobran si cancelo
+  mi cita de mañana?", contestaba "no cobramos por cancelar". Hay test.
 - **No es consejo legal.** Antes de que lo firme un cliente de verdad, un
   abogado lee el texto. En NY, un cargo de cancelación tiene que ser una
   compensación razonable, no un castigo. Y se llama "cargo", no "recargo": los
@@ -886,28 +891,23 @@ ni lo que se filma.
   mismo punto, se queda la de más trabajo. Algo que el modelo no supo situar no
   se pone sobre la foto, pero sale en la tarjeta del cuarto y sigue en el
   precio.
-- **El sitio solo lo da un modelo que sabe situar.** Probado el 21 dic con tres
-  fotos de una cocina:
-  - GPT-4o puso todo en el centro (0,5; 0,5). Cuando el prompt traía un
+- **El sitio solo lo da un modelo que sabe situar.** Terra sabe: dibujadas sobre
+  las fotos de prueba (29 dic), las etiquetas caen encima de cada cosa.
+  - GPT-4o lo ponía todo en el centro (0,5; 0,5), y cuando el prompt traía un
     ejemplo con números, copió esos números. Por eso el ejemplo dice
     `0.0-1.0`, sin números.
-  - gpt-6.3-astra puso los fuegos, la puerta del horno y el cajón donde están,
-    igual en dos pasadas.
   - `seenTags` no pone ninguna etiqueta en la foto si todos los sitios son el
-    mismo punto. Con GPT-4o, el de producción hoy, «Lo que vi» no sale; la
-    tarjeta del cuarto sí, porque solo necesita los nombres.
-  - Con Astra la mirada rápida tarda unos 4,7 s en vez de 1,5–2,5: cabe en los
-    12 s de espera, pero se nota.
-- **La mirada rápida tiene su propio modelo** (decisión del dueño, 22 dic
-  2026): `OPENAI_SCOUT_MODEL` (`scoutModel()` en `scout.ts`); vacío, es el de
-  `OPENAI_VISION_MODEL`, como antes. Así las etiquetas, los primeros planos y
-  las preguntas pueden ir con Astra mientras los minutos y el precio siguen con
-  GPT-4o, que es con lo que se ha cotizado siempre. Antes,
-  `scripts/vision-check.ts <modelo>`.
+    mismo punto: «Lo que vi» no sale. La tarjeta del cuarto sí, porque solo
+    necesita los nombres.
+- **La mirada rápida puede llevar su propio modelo** (decisión del dueño, 22
+  dic 2026): `OPENAI_SCOUT_MODEL` (`scoutModel()` en `scout.ts`); vacío, el
+  mismo del análisis. Era para dibujar etiquetas mientras GPT-4o ponía el
+  precio. Con Terra ya no hace falta, y queda para probar otro sin tocar los
+  minutos.
   - Lo que se pregunta y lo que se le dice al cliente ("Veo unas 26 piezas")
-    sale de la mirada rápida; lo que se cobra, del análisis final. Eso ya podía
-    no cuadrar con un solo modelo, y con dos pasa más. Un "sí" que el análisis
-    final no pudo cobrar sale aparte en el informe.
+    sale de la mirada rápida; lo que se cobra, del análisis final. Pueden no
+    cuadrar, y con dos modelos pasa más. Un "sí" que el análisis final no pudo
+    cobrar sale aparte en el informe.
   - `/admin/vision` dice qué modelo usa la mirada rápida cuando no es el del
     análisis. La tabla de modelos es solo del análisis que pone el precio.
 - **«Lo que vi» espera a la persona, y mientras está, el primer plano no
@@ -1153,6 +1153,63 @@ Pruebas: `npx tsx --test tests/recordings.test.ts` y, con `DATABASE_URL`,
 `pipeline/.venv/bin/python -m pytest pipeline/tests` (crea y borra su propio
 esquema; no toca las tablas de la app).
 
+### El modelo es GPT-6.1 Terra, y sus minutos no son los de GPT-4o
+
+Decisión del dueño (29 dic 2026): OpenAI apaga GPT-4o el 14 ene 2027. Hay un
+solo nombre, `DEFAULT_MODEL` en `lib/vision/models.ts`, para el análisis, la
+mirada rápida y el chat. Las tres variables de entorno van vacías.
+
+- **Da más minutos con las mismas fotos, y no se compensa con un factor.** 201
+  frente a 154 con 13 fotos hechas con IA. Con la estufa y el microondas del
+  dueño (12 dic), 60 frente a 48 antes de limpiarlos y 52 frente a 37 después.
+  - La mitad de lo de más está en las fotos: la encimera, los azulejos, el
+    acero, y una estufa que GPT-4o llamaba horno.
+  - **La otra mitad es que es más severo, también con lo limpio.** Esa estufa
+    recién limpia tiene grasa 10 para GPT-4o y 35 para Terra: el metal es viejo.
+  - El modelo viejo no es la referencia. Si los minutos aciertan lo dice el
+    reloj (`/pilot/tiempo`), y las tablas siguen sin medir. Con pocos trabajos
+    no se tocan: es la regla de siempre.
+  - Los precios de antes y de después no se comparan.
+- **El desgaste no es suciedad** (`WEAR_RULE` en `lib/vision/appa.ts`): se
+  puntúa solo lo que una limpieza quitaría. Escrita una vez, para el análisis,
+  la pantalla del piloto y `docs/ANOTACION.md`. Hay test.
+  - Medida en siete parejas de antes y después (dos de esa cocina y cinco fotos
+    limpiadas con IA), cinco veces cada una: las siete limpias bajan de nota
+    (de 30 a 23 en promedio) y las sucias se quedan donde estaban (59 y 58).
+    **Ayuda, no lo cierra**: 14 de 35 miradas a algo limpio siguen por encima
+    de 30 (antes, 19).
+  - Pensar más (`medium`, `high`) o mandar la foto en detalle alto no cambia
+    nada. Otra frase ("¿qué tendría que quitar todavía quien limpia?") bajaba
+    la nota de todo, también de lo sucio: no la pongas.
+  - La mirada rápida puntúa cada cosa de 0 a 3 y ya distinguía lo limpio de lo
+    sucio. Ahí la regla no hace falta.
+  - **Lo siguiente son parejas de antes y después de casas de verdad**: la
+    misma foto, desde el mismo sitio. Se sabe cuál está más limpia sin medir
+    nada, y es la prueba que descubrió esto. Una foto suelta no lo enseñaba: la
+    primera comparación mezcló la estufa ya limpia con otra cocina y le daba la
+    razón a Terra.
+- **Por qué Terra y no otro**: Luna es diez veces más barata y se deja el moho.
+  Sol cuesta más del doble y Astra unas nueve veces más, por detalles pequeños
+  (repisas de ventana, persianas, el toallero). Y Terra repite: 204–205 min en
+  tres pasadas (GPT-4o, 152–158).
+- **Cuánto piensa**: `low` en el análisis, `none` en la mirada rápida y en el
+  chat. El suyo (`medium`) tardaba más y daba los mismos minutos. Astra y Sol
+  rechazan `none`: les llega `low`.
+- **Modo rápido** (`service_tier: 'fast'`) donde alguien espera: el doble de
+  precio y la mitad de tiempo. Sin él, la mirada a una cocina tardaba 11 s, y el
+  recorrido deja de esperar a los 12; con él, 5. Un recorrido de 36 fotos se
+  analiza en 14–17 s. Entero cuesta unos 12 centavos; con GPT-4o, unos 8.
+- **Un modelo retirado no deja a nadie sin precio** (`askModel`). Si OpenAI
+  contesta que ese nombre no existe, se le pide lo mismo a `DEFAULT_MODEL`, el
+  log dice qué variable arreglar y el análisis guarda quién contestó. Un modelo
+  pedido a propósito (los scripts) no se cambia por otro: compararía un modelo
+  consigo mismo. Hay test.
+- **Terra no tiene versión con fecha ni manda huella del servidor**
+  (`system_fingerprint`). Si OpenAI lo cambia por debajo, el análisis no lo
+  dice: se nota repitiendo las mismas fotos.
+- `/admin/vision` avisa mientras una variable nombre un modelo con fecha de
+  apagado (`shutdownDate`).
+
 ### Cada precio guarda con qué se hizo
 
 `lib/vision/provenance.ts`. Cada análisis lleva en `provenance` el modelo
@@ -1165,29 +1222,19 @@ desde `next.config.mjs`) y el tamaño real de las fotos enviadas. Además,
 tocara: `rooms[i].soil` lleva los pisos de las señales del hogar (un plato de
 perro sube el pelo a 40) y no es lo que dijo el modelo.
 
-- **El modelo por defecto sigue siendo el alias `gpt-4o`, a propósito.** Una
-  fecha escrita en el código algún día la retira OpenAI y todas las
-  cotizaciones fallan a la vez. Se fija en `OPENAI_VISION_MODEL` con el
-  nombre que `/admin/vision` muestra que contestó; el panel y el log avisan
-  mientras sea un alias, y el log avisa si el modelo que contesta cambia.
+- El log avisa si el modelo que contesta cambia, y el panel y el log dicen a
+  qué nombre con fecha fijarlo cuando lo hay.
 - **Dos familias de modelos, dos maneras de pedir** (`lib/vision/models.ts`).
-  GPT-4o acepta temperatura y `max_tokens`. Los nuevos (gpt-6.3-astra, que
-  salió el 11 dic 2026, gpt-5, la serie o) rechazan los dos, y una petición
-  rechazada no es una cotización lenta: es ninguna, y el cliente oye "prueba
-  con mejor luz".
+  GPT-4o acepta temperatura y `max_tokens`. Los nuevos (gpt-6, gpt-5, la serie
+  o) rechazan los dos, y una petición rechazada no es una cotización lenta: es
+  ninguna, y el cliente oye "prueba con mejor luz".
   - Van con `max_completion_tokens`, sin temperatura (solo admiten la suya,
     1), y con margen para pensar (`REASONING_HEADROOM_TOKENS`, hipótesis).
-  - Con GPT-4o la petición y el `config` son los de antes: la misma versión
-    del motor. Hay test.
-  - **Antes de cambiar `OPENAI_VISION_MODEL`**, `scripts/vision-check.ts
-    <modelo>` pasa una foto lisa por el análisis y la mirada rápida de verdad,
-    y dice si las acepta, cuánto tardan y cuánto gastan. No dice si el modelo
-    ve bien: eso lo dice la comparación con fotos reales (`vision-retest`).
-    La temperatura baja que Astra no admite es lo primero que mide esa
-    comparación: si varía más entre dos miradas a la misma cocina.
-  - Astra no tiene versión con fecha: la versión va en el nombre, y la huella
-    del servidor (`system_fingerprint`) de cada análisis dice si cambió por
-    debajo.
+  - Con GPT-4o los parámetros y el `config` son los de siempre. Hay test.
+  - **Antes de cambiar de modelo**, `scripts/vision-check.ts <modelo>` pasa una
+    foto lisa por el análisis y la mirada rápida de verdad, y dice si las
+    acepta y cuánto tardan. Cuánto cambian los minutos, y por qué, lo dice
+    `scripts/vision-retest.ts --against <modelo>`.
 - **`engineVersion`** junta lo que cambia la respuesta para las mismas fotos
   (analizador, modelo, prompt, ajustes, tablas), **sin** el fingerprint del
   proveedor, que cambia cada semana. Es lo que ve un tenant en la API v1
@@ -1238,6 +1285,14 @@ eso esta prueba va primero.
   etiqueta `full`. Con miniaturas, el script se niega.
 - **Nunca agranda**: no se puede probar por encima de 512 px con fotos de 512.
   Para eso hace falta capturar más grande, con subida aparte (P1).
+- **`--against <modelo>`** manda las mismas fotos a otro modelo y dice de dónde
+  sale la diferencia: suciedad, objetos, materiales, recoger y platos, y qué
+  cosas vio solo uno. Las partes suman exactamente la diferencia, porque se le
+  preguntan al propio estimador (`minutesByCause`). No dice cuál acierta: eso,
+  las fotos y el reloj.
+- **Fotos directas de un teléfono: `--edge 512`**, que es lo que manda la app.
+  Una foto tomada de pie se guarda acostada con una nota para girarla; al
+  encogerla con las medidas de la cabecera salía aplastada. Hay test.
 - Cada lectura de fotos archivadas va a `DataAccessLog`.
 - Los cortes (10 % de minutos, 90 % de casillas) son hipótesis con nombre.
 
