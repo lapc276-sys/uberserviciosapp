@@ -274,7 +274,8 @@ test('two at once, and Stripe saying it failed with a line it did put on: still 
     return 'broken';
   });
   const said = await withStripe(stripe, () => Promise.all([invoiceAfterService(b), invoiceAfterService(b)]));
-  assert.deepEqual(said.map((s) => s.status), ['failed', 'sent']);
+  // Whichever got there first is the one Stripe failed.
+  assert.deepEqual(said.map((s) => s.status).sort(), ['failed', 'sent']);
   assert.deepEqual([...stripe.invoices.values()].map((i) => [i.status, i.total, i.emails]), [['open', 16000, 1]]);
   assert.equal((await getBookingInvoice(b.ref))?.status, 'SENT');
 });
@@ -299,25 +300,64 @@ test('an old invoice that Stripe will not take back does not go on reading as se
   assert.notEqual(now?.stripeId, 'in_old');
 });
 
-test('two errors of Stripe’s in a row, a minute apart, do not hold it back either', async (t) => {
+test('two at once after an error Stripe keeps repeating are one request, whatever the clock says', async (t) => {
+  // Stripe failed without putting the line on, so both find the invoice empty
+  // and both ask again: here a minute apart, which a key made from the time
+  // would tell apart, and the line would go on twice.
   const b = await booking();
-  // The first try fails at the customer, the second at the invoice. By the
-  // third there have been two customers, and a key Stripe saw with the first
-  // one is refused with the second.
-  let tries = 0;
-  const now = Date.now();
-  t.mock.method(Date, 'now', () => now + tries * 61_000);
+  let first = true;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const stripe = new FakeStripe((call) => {
+    if (call.path !== '/invoiceitems') return undefined;
+    now += 61_000;
+    if (!first) return undefined;
+    first = false;
+    return BROKEN;
+  });
+  await withStripe(stripe, async () => {
+    assert.equal((await invoiceAfterService(b)).status, 'failed');
+    const said = await Promise.all([invoiceAfterService(b), invoiceAfterService(b)]);
+    assert.ok(said.every((s) => s.status !== 'failed'), JSON.stringify(said));
+  });
+  assert.deepEqual([...stripe.invoices.values()].map((i) => [i.status, i.total, i.emails]), [['open', 16000, 1]]);
+});
+
+test('however many times it failed today, and wherever, the next try is a new one', async () => {
+  const one = [['open', 16000, 1]];
+  const out = (stripe: FakeStripe) => [...stripe.invoices.values()].map((i) => [i.status, i.total, i.emails]);
+
+  // First at the customer, then at the invoice.
+  const b = await booking();
+  let tries = 0;
+  const twice = new FakeStripe((call) => {
     if (tries === 1 && call.path === '/customers') return BROKEN;
     if (tries === 2 && call.method === 'POST' && call.path === '/invoices') return BROKEN;
     return undefined;
   });
   const said: string[] = [];
-  await withStripe(stripe, async () => {
+  await withStripe(twice, async () => {
     for (tries = 1; tries <= 3; tries++) said.push((await invoiceAfterService(b)).status);
   });
-  assert.deepEqual(said, ['failed', 'failed', 'sent']);
-  assert.deepEqual([...stripe.invoices.values()].map((i) => [i.status, i.total, i.emails]), [['open', 16000, 1]]);
+  assert.deepEqual([said, out(twice)], [['failed', 'failed', 'sent'], one]);
+
+  // The same thing four times, all of them before the owner fixed it.
+  const c = await booking();
+  let asking = true;
+  const asks = { status: 400, json: { error: { message: 'Add a business name before finalizing invoices' } } };
+  const stubborn = new FakeStripe((call) => (asking && call.path.endsWith('/finalize') ? asks : undefined));
+  await withStripe(stubborn, async () => {
+    for (let i = 0; i < 4; i++) assert.equal((await invoiceAfterService(c)).status, 'failed');
+    asking = false;
+    assert.equal((await invoiceAfterService(c)).status, 'sent');
+  });
+  assert.deepEqual(out(stubborn), one);
+
+  // And if every key came back as a repeated error, it stops asking.
+  const loop = new FakeStripe((call) => (call.path === '/customers' ? { ...BROKEN, replayed: true } : undefined));
+  const d = await booking();
+  await withStripe(loop, async () => assert.equal((await invoiceAfterService(d)).status, 'failed'));
+  assert.equal(loop.calls.length, 21);
 });
 
 test('when Stripe cannot be asked what the invoice is, nothing is made', async () => {

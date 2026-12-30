@@ -875,9 +875,10 @@ no entra en la factura.
     error (`Idempotent-Replayed`), se pide otra vez con otra clave
     (`invoiceStep`), siempre después de leer cómo quedó la factura. Eso puede
     crear otro cliente de Stripe, así que la clave de la factura lo nombra.
-  - **Antes de repetir la línea se vuelve a leer la factura.** Con dos clics a la
-    vez, los dos la leyeron vacía; si Stripe dijo que falló habiéndola puesto,
-    salía con dos líneas: el doble.
+  - **Dos clics a la vez no pueden poner la línea dos veces**, que es cobrar el
+    doble. Antes de repetirla se vuelve a leer la factura, por si Stripe dijo que
+    falló habiéndola puesto. Y las claves siguientes se cuentan (`_1`, `_2`), sin
+    mirar el reloj: así los dos clics piden lo mismo.
   - **Nunca en el cobro a la tarjeta ni en el pago a quien limpia**: ahí otra
     clave es pagar dos veces.
 - **Primero la factura, después su línea dentro de ella**, luego se finaliza y

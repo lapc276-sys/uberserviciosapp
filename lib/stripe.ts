@@ -64,6 +64,9 @@ async function stripe(path: string, params: Record<string, string>, idempotencyK
   return read(path, await post(path, params, idempotencyKey));
 }
 
+/** Each try that failed today leaves one stored error to go past. More than this is not somebody pressing a button. */
+const MAX_REPEATED = 20;
+
 /**
  * The same, for what is done to an invoice, where asking twice does no harm.
  *
@@ -71,8 +74,9 @@ async function stripe(path: string, params: Record<string, string>, idempotencyK
  * answer: one of its own, or "add a business name first" after the owner has
  * added it. A retry gets that old error back, and «Mandar la factura» would
  * fail until tomorrow. It marks a repeated answer with a header, so then the
- * request goes again under another key. By the minute: a double click is still
- * one request.
+ * request goes again under the next key: `_1`, then `_2`. Counted, and never
+ * taken from the clock: two presses at once go through the same keys, and are
+ * still one request.
  *
  * `done` says whether the one that failed did it all the same, where doing it
  * twice matters. What the caller read before is not enough: two requests at
@@ -87,10 +91,12 @@ async function invoiceStep(
   idempotencyKey: string,
   done?: () => Promise<boolean>,
 ): Promise<any> {
-  const res = await post(path, params, idempotencyKey);
-  if (res.ok || res.headers.get('idempotent-replayed') !== 'true') return read(path, res);
-  if (await done?.()) return null;
-  return read(path, await post(path, params, `${idempotencyKey}_${Math.floor(Date.now() / 60_000)}`));
+  for (let again = 0; ; again++) {
+    const res = await post(path, params, again ? `${idempotencyKey}_${again}` : idempotencyKey);
+    const repeated = !res.ok && res.headers.get('idempotent-replayed') === 'true';
+    if (!repeated || again === MAX_REPEATED) return read(path, res);
+    if (await done?.()) return null;
+  }
 }
 
 async function stripeGet(path: string, query: Record<string, string> = {}): Promise<any> {
