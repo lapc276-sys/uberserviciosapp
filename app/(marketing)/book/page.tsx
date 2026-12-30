@@ -2,6 +2,10 @@ import { Suspense } from 'react';
 import type { Metadata } from 'next';
 import { buildMetadata } from '@/lib/seo';
 import { BookingForm } from '@/components/booking/BookingForm';
+import { signingEnabled } from '@/lib/bookings/signing';
+
+// Read on each visit, like the API that takes the form: whether the policy is signed.
+export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = buildMetadata({
   title: 'Book Online — Instant Quote in 60 Seconds | Klaudy',
@@ -19,7 +23,7 @@ export default function BookPage() {
           <p className="mt-3 text-slate-600 dark:text-slate-300">See a real price as you go. No callbacks, no surprises.</p>
         </div>
         <Suspense fallback={<div className="py-20 text-center text-slate-400">Loading…</div>}>
-          <BookingForm />
+          <BookingForm signing={signingEnabled()} />
         </Suspense>
       </div>
     </section>

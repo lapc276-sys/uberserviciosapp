@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { buildMetadata } from '@/lib/seo';
 import { LegalPage } from '@/components/layout/LegalPage';
 import { site } from '@/lib/config/site';
+import { reachUs } from '@/lib/contact';
 
 export const metadata: Metadata = buildMetadata({
   title: 'Privacy Policy | Klaudy',
@@ -25,9 +26,9 @@ export default function PrivacyPage() {
       <h2>Sharing</h2>
       <p>We share information with service professionals to fulfill your booking and with processors (e.g., payment, messaging) strictly to operate the service. We do not sell your personal information.</p>
       <h2>Your choices</h2>
-      <p>You may opt out of marketing messages at any time and request access to or deletion of your data by contacting {site.email}.</p>
+      <p>You may opt out of marketing messages at any time. To request access to or deletion of your data, {reachUs()}.</p>
       <h2>Contact</h2>
-      <p>Questions? Email {site.email} or call {site.phone}.</p>
+      <p>Questions? You can {reachUs()}.</p>
     </LegalPage>
   );
 }

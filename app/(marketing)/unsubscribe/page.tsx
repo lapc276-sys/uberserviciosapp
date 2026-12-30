@@ -3,6 +3,7 @@ import { buildMetadata } from '@/lib/seo';
 import { unsubscribe } from '@/lib/data';
 import { Button } from '@/components/ui/Button';
 import { site } from '@/lib/config/site';
+import { reachUs } from '@/lib/contact';
 
 export const metadata: Metadata = buildMetadata({
   title: 'Unsubscribe | Klaudy',
@@ -42,8 +43,7 @@ export default async function UnsubscribePage({
           <>
             <h1 className="text-3xl font-semibold tracking-tight">Manage email preferences</h1>
             <p className="mt-3 max-w-md text-slate-600 dark:text-slate-300">
-              We couldn’t read an email address from that link. Email{' '}
-              <a href={`mailto:${site.email}`} className="text-brand-600 underline">{site.email}</a> and we’ll take care of it right away.
+              We couldn’t read an email address from that link. To opt out, {reachUs()} and we’ll take care of it right away.
             </p>
           </>
         )}

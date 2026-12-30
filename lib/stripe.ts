@@ -16,95 +16,209 @@ export function stripeEnabled(): boolean {
 const API = 'https://api.stripe.com/v1';
 
 /**
+ * How long one call may take. Without it a call Stripe never answers holds the
+ * request until the server kills it, with the booking half cancelled.
+ */
+const TIMEOUT_MS = 12_000;
+
+/** Stripe answered, and said no. */
+class StripeApiError extends Error {
+  constructor(
+    path: string,
+    readonly status: number,
+    message: string,
+  ) {
+    super(`Stripe ${path} ${status}: ${message}`);
+  }
+}
+
+function authorized(): Record<string, string> {
+  return { Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}` };
+}
+
+function post(path: string, params: Record<string, string>, idempotencyKey?: string): Promise<Response> {
+  return fetch(`${API}${path}`, {
+    method: 'POST',
+    headers: {
+      ...authorized(),
+      'Content-Type': 'application/x-www-form-urlencoded',
+      ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
+    },
+    body: new URLSearchParams(params),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+}
+
+async function read(path: string, res: Response): Promise<any> {
+  const data = await res.json();
+  if (!res.ok) throw new StripeApiError(path, res.status, data?.error?.message ?? 'error');
+  return data;
+}
+
+/**
  * `idempotencyKey`: Stripe answers a retry with the first result instead of
  * doing it twice (for 24 hours). Every call that moves money or makes a
  * customer from a booking passes one derived from the booking ref.
  */
 async function stripe(path: string, params: Record<string, string>, idempotencyKey?: string): Promise<any> {
-  const res = await fetch(`${API}${path}`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`,
-      'Content-Type': 'application/x-www-form-urlencoded',
-      ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
-    },
-    body: new URLSearchParams(params),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(`Stripe ${path} ${res.status}: ${data?.error?.message ?? 'error'}`);
-  return data;
+  return read(path, await post(path, params, idempotencyKey));
 }
 
 async function stripeGet(path: string, query: Record<string, string> = {}): Promise<any> {
   const qs = new URLSearchParams(query).toString();
   const res = await fetch(`${API}${path}${qs ? `?${qs}` : ''}`, {
-    headers: { Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}` },
+    headers: authorized(),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(`Stripe ${path} ${res.status}: ${data?.error?.message ?? 'error'}`);
-  return data;
+  return read(path, res);
 }
 
-export interface StripeInvoiceResult {
-  invoiceId: string;
-  hostedUrl: string | null;
-  amount: number; // cents
-}
+// ── Invoices ────────────────────────────────────────────────────────────────
 
-/**
- * The invoice for a finished job. Draft first, then its line on it, then
- * finalized: a line created before its invoice ("pending") is left out of it
- * on Stripe API versions since 2022-08-01, and the invoice went out at $0.
- * Every call is keyed by the booking ref, so a retry or a second "Completed"
- * cannot make a second invoice.
- */
-export async function createInvoiceForBooking(p: {
+export interface InvoiceJob {
+  /** What makes a retry the same invoice and not another: the booking, or the booking and the invoice this one replaces. */
+  key: string;
+  kind: 'booking' | 'late_fee';
   ref: string;
   email: string;
   name: string;
-  serviceName: string;
-  amount: number; // USD dollars
-}): Promise<StripeInvoiceResult | null> {
-  if (!stripeEnabled()) {
-    if (process.env.NODE_ENV !== 'production') console.log(`[stripe] (dry-run) invoice for ${p.ref}: $${p.amount}`);
-    return null;
-  }
+  /** The Stripe customer, when the booking already has one. */
+  customerId?: string;
+  cents: number;
+  dueDays: number;
+  /** The line the customer reads on it. */
+  line: string;
+  /** Told the draft's id before anything else is done to it, so that a retry can pick it up. */
+  onDraft?: (invoiceId: string) => Promise<void>;
+}
 
-  const cents = Math.round(p.amount * 100);
-  const customer = await stripe(
-    '/customers',
-    { email: p.email, name: p.name, 'metadata[ref]': p.ref },
-    `booking_customer_${p.ref}`,
-  );
-  const invoice = await stripe(
+export interface IssuedInvoice {
+  id: string;
+  hostedUrl: string | null;
+  /**
+   * `failed`: the invoice exists, and somebody still has to send the link.
+   * `test`: with a test key Stripe emails nobody, whatever it answers.
+   */
+  email: 'sent' | 'failed' | 'test';
+}
+
+/** What Stripe has for an invoice this app made. */
+export interface InvoiceState {
+  id: string;
+  /** draft | open | paid | void | uncollectible */
+  status: string;
+  totalCents: number;
+  customerId: string | null;
+  hostedUrl: string | null;
+}
+
+const INVOICE_ID = /^in_[A-Za-z0-9_]{1,200}$/;
+
+/**
+ * An invoice from nothing to the customer's inbox. Null without Stripe.
+ *
+ * Every call has an idempotency key: the first two from the job, the rest from
+ * the invoice itself (completeInvoice). So a retry or a second "Completed"
+ * repeats this invoice instead of making another, and one that replaces an
+ * older one never collides with the older one's keys.
+ */
+export async function issueInvoice(job: InvoiceJob): Promise<IssuedInvoice | null> {
+  if (!stripeEnabled()) return null;
+  const customerId: string =
+    job.customerId ??
+    (await stripe('/customers', { email: job.email, name: job.name, 'metadata[ref]': job.ref }, `${job.kind}_customer_${job.key}`)).id;
+  const draft = await stripe(
     '/invoices',
     {
-      customer: customer.id,
+      customer: customerId,
       collection_method: 'send_invoice',
-      days_until_due: '1',
-      'metadata[ref]': p.ref,
-      'metadata[kind]': 'booking',
+      days_until_due: String(job.dueDays),
+      'metadata[ref]': job.ref,
+      'metadata[kind]': job.kind,
     },
-    `booking_invoice_${p.ref}`,
+    `${job.kind}_invoice_${job.key}`,
   );
-  await stripe(
-    '/invoiceitems',
-    {
-      customer: customer.id,
-      invoice: invoice.id,
-      amount: String(cents),
-      currency: 'usd',
-      description: `${p.serviceName} — Klaudy booking ${p.ref}`,
-    },
-    `booking_item_${p.ref}`,
-  );
-  const finalized = await stripe(`/invoices/${invoice.id}/finalize`, {}, `booking_finalize_${p.ref}`);
+  await job.onDraft?.(draft.id);
+  return completeInvoice(job, { id: draft.id, status: 'draft', totalCents: 0, customerId, hostedUrl: null });
+}
 
+/**
+ * The rest of the way for an invoice that is a draft, or finalized and never
+ * emailed.
+ *
+ *   - Its line is made ON it. A line made loose, before the invoice, is left
+ *     out on Stripe versions since 2022-08-01, and the invoice went out at $0.
+ *   - Finalizing does not email it: an invoice made through the API does not
+ *     advance on its own (`auto_advance` is off), so Stripe sends nothing
+ *     until /send. In test mode it sends no email at all.
+ */
+export async function completeInvoice(job: Pick<InvoiceJob, 'cents' | 'line'>, from: InvoiceState): Promise<IssuedInvoice> {
+  let hostedUrl = from.hostedUrl;
+  if (from.status === 'draft') {
+    if (from.totalCents === 0) {
+      await stripe(
+        '/invoiceitems',
+        {
+          customer: from.customerId ?? '',
+          invoice: from.id,
+          amount: String(job.cents),
+          currency: 'usd',
+          description: job.line,
+        },
+        `line_${from.id}`,
+      );
+    }
+    const finalized = await stripe(`/invoices/${from.id}/finalize`, {}, `finalize_${from.id}`);
+    hostedUrl = finalized.hosted_invoice_url ?? null;
+  }
+  try {
+    const sent = await stripe(`/invoices/${from.id}/send`, {}, `send_${from.id}`);
+    return { id: from.id, hostedUrl, email: sent?.livemode === false ? 'test' : 'sent' };
+  } catch (err) {
+    console.error('[stripe] invoice made but not emailed', from.id, err);
+    return { id: from.id, hostedUrl, email: 'failed' };
+  }
+}
+
+/** What Stripe has for this invoice; null when it has none by that id (a deleted draft). Throws when Stripe cannot be asked. */
+export async function readInvoice(id: string): Promise<InvoiceState | null> {
+  if (!INVOICE_ID.test(id)) return null;
+  let data: any;
+  try {
+    data = await stripeGet(`/invoices/${id}`);
+  } catch (err) {
+    if (err instanceof StripeApiError && err.status === 404) return null;
+    throw err;
+  }
+  if (!data?.id || data.deleted) return null;
   return {
-    invoiceId: finalized.id,
-    hostedUrl: finalized.hosted_invoice_url ?? null,
-    amount: cents,
+    id: data.id,
+    status: String(data.status ?? ''),
+    totalCents: Number(data.total ?? 0),
+    customerId: (typeof data.customer === 'string' ? data.customer : data.customer?.id) ?? null,
+    hostedUrl: data.hosted_invoice_url ?? null,
   };
+}
+
+/**
+ * Takes an invoice back because its cleaning is not going to happen: voided if
+ * it went out, deleted if it was still a draft. Without this Stripe keeps
+ * asking the customer for the money. `paid`: too late for either, and a person
+ * decides the refund. Throws when Stripe cannot be asked or says no.
+ */
+export async function withdrawInvoice(id: string): Promise<'withdrawn' | 'paid'> {
+  const invoice = await readInvoice(id);
+  if (!invoice || invoice.status === 'void') return 'withdrawn';
+  // An empty invoice is "paid" the moment it is finalized. Nobody paid it.
+  if (invoice.status === 'paid') return invoice.totalCents > 0 ? 'paid' : 'withdrawn';
+  if (invoice.status === 'draft') {
+    const path = `/invoices/${id}`;
+    await read(path, await fetch(`${API}${path}`, { method: 'DELETE', headers: authorized(), signal: AbortSignal.timeout(TIMEOUT_MS) }));
+    return 'withdrawn';
+  }
+  const voided = await stripe(`/invoices/${id}/void`, {}, `void_${id}`);
+  if (voided?.status !== 'void') throw new Error(`Stripe invoice ${id} not voided: ${voided?.status}`);
+  return 'withdrawn';
 }
 
 // ── The late fee: a card saved at booking, charged only for a late cancel ────
@@ -187,12 +301,28 @@ export async function cardFromSetupSession(sessionId: string): Promise<SavedCard
   };
 }
 
-export type ChargeResult = { ok: true; id: string } | { ok: false; reason: string };
+export type ChargeResult =
+  | { status: 'charged'; id: string }
+  /** The card or the request was refused: nothing was charged. */
+  | { status: 'refused'; reason: string }
+  /** The answer was lost and Stripe could not settle it: the card may have been charged. */
+  | { status: 'unknown'; reason: string };
+
+/** Tries of one charge whose answer gets lost, and the wait before the second; it doubles after that. */
+const CHARGE_TRIES = 3;
+const CHARGE_WAIT_MS = 500;
 
 /**
  * Charges the late fee to the saved card, with the customer away
  * (off_session). One per booking: the idempotency key is the booking ref, so a
  * double click or a retry cannot charge twice.
+ *
+ * A connection that drops, a 5xx or an unreadable body is not a refusal: the
+ * card may have been charged and only the answer lost. Stripe calls that
+ * result indeterminate. So the same request goes again with the same key, then
+ * Stripe is asked what it has, and if that fails too the answer is `unknown` —
+ * never "refused", because a refusal is followed by an invoice, and the
+ * customer would pay twice.
  */
 export async function chargeLateFee(p: {
   ref: string;
@@ -202,38 +332,72 @@ export async function chargeLateFee(p: {
   description: string;
 }): Promise<ChargeResult | null> {
   if (!stripeEnabled()) return null;
-  const res = await fetch(`${API}/payment_intents`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`,
-      'Content-Type': 'application/x-www-form-urlencoded',
-      'Idempotency-Key': `late_fee_${p.ref}`,
-    },
-    body: new URLSearchParams({
-      amount: String(p.amountCents),
-      currency: 'usd',
-      customer: p.customerId,
-      payment_method: p.paymentMethodId,
-      off_session: 'true',
-      confirm: 'true',
-      description: p.description,
-      'metadata[ref]': p.ref,
-      'metadata[kind]': 'late_fee',
-    }),
-  });
-  const data = await res.json().catch(() => ({}));
-  // `processing` is rare for cards and ends in success or a webhook; never
-  // invoice on top of a charge that may still go through.
-  if (res.ok && (data?.status === 'succeeded' || data?.status === 'processing')) return { ok: true, id: data.id };
-  const err = data?.error;
-  return { ok: false, reason: String(err?.decline_code || err?.code || data?.status || `http_${res.status}`) };
+  let lost = 'no answer';
+  for (let attempt = 0; attempt < CHARGE_TRIES; attempt++) {
+    if (attempt > 0) await new Promise((done) => setTimeout(done, CHARGE_WAIT_MS * 2 ** (attempt - 1)));
+    let status: number;
+    let data: any;
+    try {
+      const res = await post(
+        '/payment_intents',
+        {
+          amount: String(p.amountCents),
+          currency: 'usd',
+          customer: p.customerId,
+          payment_method: p.paymentMethodId,
+          off_session: 'true',
+          confirm: 'true',
+          description: p.description,
+          'metadata[ref]': p.ref,
+          'metadata[kind]': 'late_fee',
+        },
+        `late_fee_${p.ref}`,
+      );
+      status = res.status;
+      data = await res.json();
+    } catch (err) {
+      console.error('[stripe] late fee: answer lost', p.ref, err);
+      lost = 'no answer';
+      continue;
+    }
+    // 409: the first try is still running. 429: too many calls right now.
+    if (status >= 500 || status === 409 || status === 429) {
+      lost = `http_${status}`;
+      continue;
+    }
+    // `processing` is rare for cards and ends in success or a webhook; never
+    // invoice on top of a charge that may still go through.
+    if (status < 300 && (data?.status === 'succeeded' || data?.status === 'processing')) return { status: 'charged', id: data.id };
+    const err = data?.error;
+    return { status: 'refused', reason: String(err?.decline_code || err?.code || data?.status || `http_${status}`) };
+  }
+  try {
+    const found = await findLateFee(p.ref, p.customerId);
+    if (found) return found;
+  } catch (err) {
+    console.error('[stripe] late fee: could not look it up', p.ref, err);
+  }
+  return { status: 'unknown', reason: lost };
 }
 
 /**
- * An invoice for the late fee: when there is no card, or the card was
- * declined. Draft first, then its line, then finalized — a line created
- * before its invoice is left out of it on recent Stripe API versions.
+ * The late fee as Stripe has it, or null when it has none or has not decided.
+ * The customer's list and not a search: a search can be a minute behind.
  */
+async function findLateFee(ref: string, customerId: string): Promise<ChargeResult | null> {
+  const list = await stripeGet('/payment_intents', { customer: customerId, limit: '100' });
+  const intents: any[] = Array.isArray(list?.data) ? list.data : [];
+  const mine = intents.find((i) => i?.metadata?.kind === 'late_fee' && i?.metadata?.ref === ref);
+  if (!mine) return null;
+  if (mine.status === 'succeeded' || mine.status === 'processing') return { status: 'charged', id: mine.id };
+  if (mine.status === 'requires_payment_method' || mine.status === 'canceled') {
+    const err = mine.last_payment_error;
+    return { status: 'refused', reason: String(err?.decline_code || err?.code || mine.status) };
+  }
+  return null;
+}
+
+/** An invoice for the late fee: when there is no card, or the card was declined. */
 export async function invoiceLateFee(p: {
   ref: string;
   email: string;
@@ -241,41 +405,18 @@ export async function invoiceLateFee(p: {
   customerId?: string;
   amountCents: number;
   description: string;
-}): Promise<{ id: string; hostedUrl: string | null } | null> {
-  if (!stripeEnabled()) return null;
-  const customerId =
-    p.customerId ??
-    (await stripe('/customers', { email: p.email, name: p.name, 'metadata[ref]': p.ref }, `late_fee_customer_${p.ref}`)).id;
-  const invoice = await stripe(
-    '/invoices',
-    {
-      customer: customerId,
-      collection_method: 'send_invoice',
-      days_until_due: '7',
-      description: p.description,
-      'metadata[ref]': p.ref,
-      'metadata[kind]': 'late_fee',
-    },
-    `late_fee_invoice_${p.ref}`,
-  );
-  await stripe(
-    '/invoiceitems',
-    { customer: customerId, invoice: invoice.id, amount: String(p.amountCents), currency: 'usd', description: p.description },
-    `late_fee_item_${p.ref}`,
-  );
-  const finalized = await stripe(`/invoices/${invoice.id}/finalize`, {}, `late_fee_finalize_${p.ref}`);
-  return { id: finalized.id, hostedUrl: finalized.hosted_invoice_url ?? null };
-}
-
-/**
- * Voids an open invoice: the booking it was for was cancelled before anybody
- * paid it. Without this Stripe keeps reminding the customer to pay for a
- * cleaning that is not going to happen.
- */
-export async function voidInvoice(invoiceId: string): Promise<boolean> {
-  if (!stripeEnabled() || !/^in_[A-Za-z0-9_]{1,200}$/.test(invoiceId)) return false;
-  const voided = await stripe(`/invoices/${invoiceId}/void`, {}, `void_${invoiceId}`);
-  return voided?.status === 'void';
+}): Promise<IssuedInvoice | null> {
+  return issueInvoice({
+    key: p.ref,
+    kind: 'late_fee',
+    ref: p.ref,
+    email: p.email,
+    name: p.name,
+    customerId: p.customerId,
+    cents: p.amountCents,
+    dueDays: 7,
+    line: p.description,
+  });
 }
 
 // ── Connect: paying pros ─────────────────────────────────────────────────────

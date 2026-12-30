@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getBookingByRef } from '@/lib/data';
 import { signPolicy } from '@/lib/bookings/actions';
+import { signingEnabled } from '@/lib/bookings/signing';
 import { clientIp } from '@/lib/rate-limit';
 import { gate, langFrom, notFound, readJson } from '@/lib/bookings/request';
 
@@ -16,6 +17,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ ref: st
   const body = await readJson(req);
   const denied = gate(req, ref, body.t);
   if (denied) return denied;
+  // Only a page from before it was switched off can still ask.
+  if (!signingEnabled()) return NextResponse.json({ error: 'signing-off' }, { status: 409 });
 
   const booking = await getBookingByRef(ref);
   if (!booking) return notFound();

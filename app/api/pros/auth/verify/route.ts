@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { verifyMagicToken, createProSessionToken, proSessionCookieOptions } from '@/lib/pro-auth';
 import { getProByEmail, consumeMagicToken } from '@/lib/data';
+import { requestOrigin } from '@/lib/http-origin';
 
 export const runtime = 'nodejs';
 
@@ -12,13 +13,13 @@ export const runtime = 'nodejs';
  * is genuinely single-use, then establishes the session and redirects.
  */
 export async function GET(req: Request) {
-  const url = new URL(req.url);
-  const token = url.searchParams.get('token');
+  const token = new URL(req.url).searchParams.get('token');
 
-  // Redirect relative to the request origin, not a hardcoded site URL, so the
+  // Back to the address they came in by, not a hardcoded site URL, so the
   // flow works on localhost and preview deployments as well as production.
+  const origin = requestOrigin(req);
   const fail = (reason: string) => {
-    const target = new URL('/pros/login', url.origin);
+    const target = new URL('/pros/login', origin);
     target.searchParams.set('error', reason);
     return NextResponse.redirect(target);
   };
@@ -37,7 +38,7 @@ export async function GET(req: Request) {
 
   const session = await createProSessionToken({ proId: pro.id, email: pro.email, name: pro.name });
 
-  const response = NextResponse.redirect(new URL('/pros', url.origin));
+  const response = NextResponse.redirect(new URL('/pros', origin));
   response.cookies.set({ ...proSessionCookieOptions, value: session });
   return response;
 }

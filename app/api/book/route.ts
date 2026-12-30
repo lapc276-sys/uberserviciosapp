@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { calculateQuote } from '@/lib/quote';
 import { getService } from '@/lib/config/services';
 import { cleanSignedName, lateFeeCents } from '@/lib/bookings/policy';
+import { signingEnabled } from '@/lib/bookings/signing';
+import { requestOrigin } from '@/lib/http-origin';
 import { clientIp } from '@/lib/rate-limit';
 
 export const runtime = 'nodejs';
@@ -25,14 +27,17 @@ const schema = z.object({
   /**
    * The cancellation policy, signed in the form (owner's decision, 22 dec
    * 2026; lib/bookings/policy.ts): the typed name, the tick, the language the
-   * text was shown in, and the fee in cents the text said.
+   * text was shown in, and the fee in cents the text said. Required while the
+   * signature is on (lib/bookings/signing.ts), ignored while it is off.
    */
-  signature: z.object({
-    name: z.string().max(200),
-    accepted: z.literal(true),
-    lang: z.enum(['es', 'en']),
-    fee: z.number().int().nonnegative().nullable(),
-  }),
+  signature: z
+    .object({
+      name: z.string().max(200),
+      accepted: z.literal(true),
+      lang: z.enum(['es', 'en']),
+      fee: z.number().int().nonnegative().nullable(),
+    })
+    .optional(),
 });
 
 /**
@@ -85,16 +90,27 @@ export async function POST(req: Request) {
   // on terms the customer did not see. A fee that differs from the one the
   // form showed (a promo that applied here and not on the screen) is sent back
   // to be signed again with the right amount.
-  const signedName = cleanSignedName(data.signature.name);
-  if (!signedName) {
-    return NextResponse.json({ error: 'signature_name', message: 'Type your full name to sign.' }, { status: 422 });
-  }
-  const fee = lateFeeCents(quote?.low ?? null, discount);
-  if (data.signature.fee !== fee) {
-    return NextResponse.json(
-      { error: 'fee_changed', fee, message: 'The cancellation fee changed. Review it and sign again.' },
-      { status: 409 },
-    );
+  let signature: { name: string; lang: 'es' | 'en'; fee: number | null } | null = null;
+  if (signingEnabled()) {
+    if (!data.signature) {
+      // A page from before it was switched on.
+      return NextResponse.json(
+        { error: 'signature_required', message: 'Our cancellation policy has to be signed to book. Reload the page to see it.' },
+        { status: 422 },
+      );
+    }
+    const name = cleanSignedName(data.signature.name);
+    if (!name) {
+      return NextResponse.json({ error: 'signature_name', message: 'Type your full name to sign.' }, { status: 422 });
+    }
+    const fee = lateFeeCents(quote?.low ?? null, discount);
+    if (data.signature.fee !== fee) {
+      return NextResponse.json(
+        { error: 'fee_changed', fee, message: 'The cancellation fee changed. Review it and sign again.' },
+        { status: 409 },
+      );
+    }
+    signature = { name, lang: data.signature.lang, fee };
   }
 
   // First-touch attribution rides along on a cookie set by middleware.
@@ -148,16 +164,25 @@ export async function POST(req: Request) {
   }
 
   // The signature, word for word as the form showed it, and its copy by email.
+  // The booking is already saved: if this fails it stands, unsigned, and an
+  // unsigned booking never costs a fee. An error here would tell the customer
+  // to try again, and leave two bookings.
   const { signPolicy, startCardSetup } = await import('@/lib/bookings/actions');
-  const signed = await signPolicy(booking, {
-    name: signedName,
-    accepted: true,
-    lang: data.signature.lang,
-    feeShown: fee,
-    ip: clientIp(req),
-    userAgent: req.headers.get('user-agent'),
-  });
-  if (!signed.ok) console.error('[book] signature not recorded', bookingId, signed.error);
+  if (signature) {
+    try {
+      const signed = await signPolicy(booking, {
+        name: signature.name,
+        accepted: true,
+        lang: signature.lang,
+        feeShown: signature.fee,
+        ip: clientIp(req),
+        userAgent: req.headers.get('user-agent'),
+      });
+      if (!signed.ok) console.error('[book] signature not recorded', bookingId, signed.error);
+    } catch (err) {
+      console.error('[book] signature not recorded', bookingId, err);
+    }
+  }
 
   // Automation pipeline (no-op unless integration keys are configured).
   const { runBookingAutomations } = await import('@/lib/automations');
@@ -165,11 +190,12 @@ export async function POST(req: Request) {
 
   // The card for the fee, on Stripe's own page. Best effort: without Stripe,
   // or if Stripe fails, the booking stands and the fee would be invoiced.
-  const origin = new URL(req.url).origin;
-  const cardUrl = await startCardSetup(booking, data.signature.lang, origin).catch((err) => {
-    console.error('[book] card setup failed', bookingId, err);
-    return null;
-  });
+  const cardUrl = signature
+    ? await startCardSetup(booking, signature.lang, requestOrigin(req)).catch((err) => {
+        console.error('[book] card setup failed', bookingId, err);
+        return null;
+      })
+    : null;
   const { bookingPath, bookingToken } = await import('@/lib/reports/link');
   const token = bookingToken(bookingId);
 

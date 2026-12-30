@@ -61,7 +61,7 @@ async function sendConfirmationEmail(p: BookingPayload) {
 
 async function sendConfirmationSms(p: BookingPayload) {
   const service = getService(p.serviceSlug);
-  const body = `${site.name}: You're booked! ${service?.shortName ?? 'Cleaning'} on ${p.date} at ${p.time}. Ref ${p.bookingId}. We'll remind you before. Reply or call ${site.phone}.`;
+  const body = `${site.name}: You're booked! ${service?.shortName ?? 'Cleaning'} on ${p.date} at ${p.time}. Ref ${p.bookingId}. We'll remind you before.${site.phone ? ` Reply or call ${site.phone}.` : ''}`;
   await sendSms(p.phone, body);
 }
 

@@ -16,14 +16,18 @@ import type { Lang } from '../capture/lang';
 export const CHANGE_KINDS = [
   'move',
   'cancel',
+  // The owner took a cancellation back.
+  'reopen',
   'no_show',
   'card_saved',
   'fee_charged',
   'fee_invoiced',
   'fee_failed',
+  // The answer to the charge was lost: the card may have been charged or not.
+  'fee_unclear',
   'fee_owed',
   'fee_paid',
-  // The invoice sent at booking (lib/automations.ts), when the booking is cancelled.
+  // The booking's invoice (invoice.ts), when the booking is cancelled.
   'invoice_voided',
   'refund_due',
 ] as const;
@@ -326,12 +330,16 @@ export function savedCard(changes: ChangeRecord[]): SavedCard | null {
   };
 }
 
-export type FeeState = 'charged' | 'invoiced' | 'paid' | 'owed' | 'failed';
+export type FeeState = 'charged' | 'invoiced' | 'paid' | 'owed' | 'failed' | 'unclear';
 
 /**
  * Where this booking's late fee stands, from the latest fee row. A fee is
  * charged or invoiced at most once: `charged`, `invoiced` and `paid` are
- * final for that purpose (see feeAlreadyTaken).
+ * final for that purpose, and `unclear` too (see feeAlreadyTaken).
+ *
+ * A cancellation that cost a fee and has no fee row after it is `unclear` as
+ * well: the server stopped between the two, and nobody wrote down what
+ * happened to the card.
  */
 export function feeState(changes: ChangeRecord[]): { state: FeeState; change: ChangeRecord } | null {
   const order: Record<string, FeeState> = {
@@ -340,12 +348,20 @@ export function feeState(changes: ChangeRecord[]): { state: FeeState; change: Ch
     fee_paid: 'paid',
     fee_owed: 'owed',
     fee_failed: 'failed',
+    fee_unclear: 'unclear',
   };
   const last = [...changes].reverse().find((c) => c.kind in order);
-  return last ? { state: order[last.kind], change: last } : null;
+  if (last) return { state: order[last.kind], change: last };
+  const cost = changes.find((c) => (c.kind === 'cancel' || c.kind === 'no_show') && c.late && typeof c.feeCents === 'number');
+  return cost ? { state: 'unclear', change: cost } : null;
 }
 
-/** Whether a fee was already charged or invoiced: the guard against taking it twice. */
+/**
+ * Whether a fee was already charged or invoiced, or may have been: the guard
+ * against taking it twice. One in doubt is settled by the owner looking in
+ * Stripe, never by trying again.
+ */
 export function feeAlreadyTaken(changes: ChangeRecord[]): boolean {
-  return changes.some((c) => c.kind === 'fee_charged' || c.kind === 'fee_invoiced' || c.kind === 'fee_paid');
+  if (feeState(changes)?.state === 'unclear') return true;
+  return changes.some((c) => ['fee_charged', 'fee_invoiced', 'fee_paid', 'fee_unclear'].includes(c.kind));
 }

@@ -53,6 +53,20 @@ export const OPENERS = {
   en: 'Hi, I found your page and I need cleaning in Brooklyn. Do you have availability?',
 } as const;
 
+/**
+ * How to reach the business, for the middle of a sentence: "email a@b.c or
+ * call 555…". Every channel starts empty (lib/config/site.ts), and until one
+ * was set a customer who booked got a text that ended "Reply or call null."
+ */
+export function reachUs(): string {
+  const ways = [
+    site.whatsapp ? `message us on WhatsApp (+${site.whatsapp})` : '',
+    site.email ? `email ${site.email}` : '',
+    site.phone ? `call ${site.phone}` : '',
+  ].filter(Boolean);
+  return ways.length > 0 ? ways.join(' or ') : `visit ${site.url}/contact`;
+}
+
 /** True when at least one direct channel is configured. */
 export function hasDirectContact(): boolean {
   return Boolean(site.whatsapp || site.phone);

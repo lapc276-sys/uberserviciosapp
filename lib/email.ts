@@ -50,7 +50,8 @@ export async function sendEmail({ to, subject, html, replyTo, marketing }: Email
         to: [to],
         subject,
         html,
-        reply_to: replyTo ?? site.email,
+        // Left out when there is none: an address that is null is not an address.
+        reply_to: replyTo ?? site.email ?? undefined,
       }),
     });
     if (!res.ok) {
@@ -174,8 +175,12 @@ export function signedPolicyEmail(p: {
 
 export interface FeeNotice {
   cents: number;
-  /** charged to the saved card | invoiced (pay at the link) | owed (to be settled with the company). */
-  state: 'charged' | 'invoiced' | 'owed' | 'failed';
+  /**
+   * charged to the saved card | invoiced (pay at the link) | owed (to be
+   * settled with the company) | failed (same, after trying) | unclear (the card
+   * may have been charged: nobody should be asked to pay until it is known).
+   */
+  state: 'charged' | 'invoiced' | 'owed' | 'failed' | 'unclear';
   cardLabel?: string;
   invoiceUrl?: string;
 }
@@ -191,6 +196,11 @@ function feeLine(fee: FeeNotice, en: boolean): string {
     return en
       ? `The late fee is ${amount}. You can pay it here: <a href="${esc(fee.invoiceUrl)}">invoice</a>.`
       : `El cargo es de ${amount}. Puedes pagarlo aquí: <a href="${esc(fee.invoiceUrl)}">factura</a>.`;
+  }
+  if (fee.state === 'unclear') {
+    return en
+      ? `The late fee is ${amount}. We are checking whether your card was charged. There is nothing to pay for now; we will write to you.`
+      : `El cargo es de ${amount}. Estamos comprobando si se cobró a tu tarjeta. No tienes que pagar nada por ahora; te escribimos.`;
   }
   return en
     ? `The late fee is ${amount}. We will contact you to settle it.`
@@ -257,7 +267,7 @@ export function reminderEmail(p: { name: string; serviceName: string; date: stri
         ${row('Date', p.date)}
         ${row('Time', p.time)}
       </table>
-      <p style="color:#4b5563;margin-top:20px">Please make sure our pro can access the space. Questions? Reply to this email or call ${site.phone}.</p>
+      <p style="color:#4b5563;margin-top:20px">Please make sure our pro can access the space. Questions? Reply to this email${site.phone ? ` or call ${site.phone}` : ''}.</p>
     `),
   };
 }

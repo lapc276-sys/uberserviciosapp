@@ -164,6 +164,34 @@ test('what the customer said yes to is an instruction; what they declined is not
   assert.deepEqual(built.askedUnpriced, ['Limpia el microondas por dentro (Cocina)']);
 });
 
+test('with a yes, everything counted is in the hours, so the crew reads all of it', () => {
+  // The question is only asked from six dishes and five things up, but a yes
+  // is charged from the first. A count that came back lower the second time
+  // was in the price and not in the report: work nobody would have done.
+  const few = { ...kitchen, tidying: { toClear: 4, elsewhere: 1, dishes: 3 } };
+  const yes = { 'kitchen:declutter': 'deep', 'kitchen:dishes': 'deep' } as const;
+  const { built, analysis } = report([few], { depthChoices: { ...yes } });
+  const without = report([few], { depthChoices: {} });
+  assert.ok(analysis.totalMinutes > without.analysis.totalMinutes, 'they are charged');
+  assert.deepEqual(built.rooms[0].asked, ['Lleva cada cosa a su sitio: 1 es de otro cuarto', 'Lava los platos y las ollas: unas 3 piezas']);
+  assert.deepEqual(built.askedUnpriced, []);
+  // Nobody asked for them and nobody paid: three dishes are not worth a line.
+  assert.deepEqual(without.built.rooms[0].asked, []);
+  assert.deepEqual(without.built.rooms[0].notAsked, []);
+
+  // A yes, and the final look counted none: nothing was charged, and that is
+  // said like any other yes that never reached the hours.
+  const none = report([{ ...kitchen, tidying: { toClear: 4, elsewhere: 0, dishes: 0 } }], { depthChoices: { ...yes } });
+  assert.deepEqual(none.built.rooms[0].asked, []);
+  assert.deepEqual(none.built.askedUnpriced, ['Lleva cada cosa a su sitio (Cocina)', 'Lava los platos y las ollas (Cocina)']);
+
+  // An analysis from before anything was counted keeps its own words.
+  const { tidying: _, ...older } = kitchen;
+  const old = report([older], { depthChoices: { 'kitchen:declutter': 'deep' } });
+  assert.deepEqual(old.built.rooms[0].asked, ['Ordena lo que está fuera de sitio']);
+  assert.deepEqual(old.built.askedUnpriced, []);
+});
+
 test('unanswered tidying is said as not asked, and never as work to do', () => {
   const { built } = report(undefined, { depthChoices: {} });
   const k = built.rooms.find((r) => r.label === 'Cocina')!;

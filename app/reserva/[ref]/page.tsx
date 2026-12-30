@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation';
 import { verifyBookingToken } from '@/lib/reports/link';
 import { bookingView, feeForBooking, textForBooking } from '@/lib/bookings/actions';
 import { freeUntilLabel } from '@/lib/bookings/policy';
+import { signingEnabled } from '@/lib/bookings/signing';
 import { stripeEnabled } from '@/lib/stripe';
 import { MyBooking, type MyBookingData } from '@/components/booking/MyBooking';
 
@@ -49,8 +50,9 @@ export default async function ReservaPage({
     asked === 'es' || asked === 'en' ? asked : (signature?.lang ?? (accept.toLowerCase().startsWith('es') ? 'es' : 'en'));
 
   // Unsigned (a booking from before the policy): the texts to sign, with the
-  // amount the booking's price gives today.
-  const unsignedFee = signature ? null : feeForBooking(booking);
+  // amount the booking's price gives today. Nothing to sign while it is off.
+  const toSign = !signature && signingEnabled();
+  const unsignedFee = toSign ? feeForBooking(booking) : null;
   const card = first(query.card);
 
   const data: MyBookingData = {
@@ -67,13 +69,13 @@ export default async function ReservaPage({
     signed: signature
       ? { name: signature.signedName, at: signature.createdAt, text: signature.text, lang: signature.lang, feeCents: signature.feeCents }
       : null,
-    toSign: signature
-      ? null
-      : {
+    toSign: toSign
+      ? {
           feeCents: unsignedFee,
           es: textForBooking(booking, 'es', unsignedFee),
           en: textForBooking(booking, 'en', unsignedFee),
-        },
+        }
+      : null,
     cancel: view.cancel,
     move: view.move,
     card: view.card ? { label: view.card.label ?? null } : null,

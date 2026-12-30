@@ -1,6 +1,7 @@
 import type { Lang } from '../capture/lang';
 import { site } from '../config/site';
 import {
+  createInvoice,
   expireOffers,
   getBookingByRef,
   getBookingInvoice,
@@ -17,7 +18,7 @@ import {
   createCardSetupSession,
   invoiceLateFee,
   stripeEnabled,
-  voidInvoice,
+  withdrawInvoice,
   type SavedCardInfo,
 } from '../stripe';
 import {
@@ -31,6 +32,7 @@ import {
   noShowChargeable,
   policyText,
   validNewSlot,
+  type BookingState,
   type CancelOutcome,
   type MoveOutcome,
   type PolicyFacts,
@@ -53,8 +55,9 @@ import {
 /**
  * What the customer and the owner can do to a booking once it exists: sign
  * the cancellation policy, save the card for the fee, change the date, cancel,
- * and — the owner — say the cleaner could not get in. Every decision is
- * policy.ts; this file only carries it out and writes down what happened.
+ * and — the owner — close it, or say the cleaner could not get in. Every
+ * decision is policy.ts; this file only carries it out and writes down what
+ * happened.
  *
  * The fee charged is always the one in the signed text. Nothing here
  * recomputes it from the booking later: the customer agreed to that amount.
@@ -190,15 +193,17 @@ export async function signPolicy(
 
 /**
  * Stripe's page to save the card, or null when Stripe is not set up (the fee
- * is then owed, and the owner settles it). Nothing is charged on that page.
+ * is then owed, and the owner settles it) or nothing was signed: the card is
+ * for the fee in the signed text, and without one there is no fee. Nothing is
+ * charged on that page.
  */
 export async function startCardSetup(booking: BookingRecord, lang: Lang, origin: string): Promise<string | null> {
   if (!stripeEnabled()) return null;
   const token = bookingToken(booking.ref);
   if (!token) return null;
   const signature = await latestSignature(booking.ref);
-  const fee = signature?.feeCents ?? feeForBooking(booking);
-  const amount = fee !== null ? formatFee(fee) : null;
+  if (!signature) return null;
+  const amount = signature.feeCents !== null ? formatFee(signature.feeCents) : null;
   const note =
     lang === 'en'
       ? `Nothing is charged now. ${amount ?? 'The late fee'} is charged only if you cancel with less than 24 hours to go, or the cleaner cannot get in.`
@@ -243,6 +248,10 @@ export async function finishCardSetup(ref: string, sessionId: string): Promise<b
 /**
  * Takes the late fee once: from the saved card, else (or when the card is
  * declined) by invoice. Without Stripe it is written down as owed.
+ *
+ * An invoice follows a refusal, and only a refusal. When nobody knows whether
+ * the card was charged, nothing more is asked of the customer: it is written
+ * down as unclear, and the owner looks in Stripe.
  */
 async function collectLateFee(
   booking: BookingRecord,
@@ -269,37 +278,34 @@ async function collectLateFee(
 
   const card = savedCard(changes);
   if (card) {
-    try {
-      const charged = await chargeLateFee({
-        ref: booking.ref,
-        customerId: card.customerId,
-        paymentMethodId: card.paymentMethodId,
-        amountCents: cents,
-        description,
-      });
-      if (charged?.ok) {
-        await addBookingChange({
-          bookingRef: booking.ref,
-          kind: 'fee_charged',
-          by: 'system',
-          feeCents: cents,
-          stripeCustomer: card.customerId,
-          stripeRef: charged.id,
-          detail: card.label,
-        });
-        return { cents, state: 'charged', cardLabel: card.label };
-      }
+    const charge = (await chargeLateFee({
+      ref: booking.ref,
+      customerId: card.customerId,
+      paymentMethodId: card.paymentMethodId,
+      amountCents: cents,
+      description,
+    })) ?? { status: 'refused' as const, reason: 'Stripe is not configured' };
+    if (charge.status === 'charged') {
       await addBookingChange({
         bookingRef: booking.ref,
-        kind: 'fee_failed',
+        kind: 'fee_charged',
         by: 'system',
         feeCents: cents,
-        detail: `card: ${charged?.reason ?? 'no answer'}`,
+        stripeCustomer: card.customerId,
+        stripeRef: charge.id,
+        detail: card.label,
       });
-    } catch (err) {
-      console.error('[bookings] late fee charge failed', booking.ref, err);
-      await addBookingChange({ bookingRef: booking.ref, kind: 'fee_failed', by: 'system', feeCents: cents, detail: 'card: error' });
+      return { cents, state: 'charged', cardLabel: card.label };
     }
+    await addBookingChange({
+      bookingRef: booking.ref,
+      kind: charge.status === 'unknown' ? 'fee_unclear' : 'fee_failed',
+      by: 'system',
+      feeCents: cents,
+      stripeCustomer: card.customerId,
+      detail: `card: ${charge.reason}`,
+    });
+    if (charge.status === 'unknown') return { cents, state: 'unclear' };
   }
 
   try {
@@ -330,33 +336,44 @@ async function collectLateFee(
 }
 
 /**
- * The invoice sent when the booking was made (lib/automations.ts), once the
- * booking is cancelled: voided if nobody paid it, so Stripe stops asking for
- * the money; written down for the owner if it was already paid. Nothing is
- * refunded on its own — the owner decides, knowing whether a late fee is due.
+ * The booking's invoice (invoice.ts), once the booking is cancelled: taken back
+ * if nobody paid it, so Stripe stops asking for the money; written down for
+ * the owner if it was already paid. Nothing is refunded on its own — the owner
+ * decides, knowing whether a late fee is due.
+ *
+ * False when Stripe could not be asked or said no: the customer can still be
+ * asked to pay for a cleaning that will not happen, and the panel offers to
+ * try again.
  */
-async function settleBookingInvoice(ref: string): Promise<void> {
-  const invoice = await getBookingInvoice(ref).catch(() => null);
-  if (!invoice || invoice.status === 'VOID') return;
-  if (invoice.status === 'PAID') {
-    await addBookingChange({
-      bookingRef: ref,
-      kind: 'refund_due',
-      by: 'system',
-      feeCents: invoice.amount,
-      stripeRef: invoice.stripeId ?? undefined,
-      detail: 'The booking invoice was already paid',
-    });
-    return;
-  }
+export async function settleBookingInvoice(ref: string): Promise<boolean> {
   try {
-    if (invoice.stripeId && invoice.status === 'SENT') {
-      if (!(await voidInvoice(invoice.stripeId))) return;
+    const invoice = await getBookingInvoice(ref);
+    if (!invoice || invoice.status === 'VOID') return true;
+    // Asked, not assumed. Without the webhook the record still says SENT after
+    // the customer paid; and an old invoice that went out empty says PAID,
+    // because Stripe closes a $0 invoice as paid.
+    let paid = invoice.status === 'PAID';
+    if (invoice.stripeId && (stripeEnabled() || !paid)) paid = (await withdrawInvoice(invoice.stripeId)) === 'paid';
+    if (paid) {
+      if (invoice.status !== 'PAID') {
+        await createInvoice({ ref, amount: invoice.amount, stripeId: invoice.stripeId ?? undefined, status: 'PAID' });
+      }
+      await addBookingChange({
+        bookingRef: ref,
+        kind: 'refund_due',
+        by: 'system',
+        feeCents: invoice.amount,
+        stripeRef: invoice.stripeId ?? undefined,
+        detail: 'The booking invoice was already paid',
+      });
+      return true;
     }
     await voidBookingInvoiceRecord(ref);
     await addBookingChange({ bookingRef: ref, kind: 'invoice_voided', by: 'system', stripeRef: invoice.stripeId ?? undefined });
+    return true;
   } catch (err) {
-    console.error('[bookings] booking invoice not voided', ref, err);
+    console.error('[bookings] booking invoice not withdrawn', ref, err);
+    return false;
   }
 }
 
@@ -364,18 +381,26 @@ async function settleBookingInvoice(ref: string): Promise<void> {
 
 export type MoveResult =
   | { ok: true; late: boolean; date: string; time: string }
-  | { ok: false; error: 'not-found' | 'closed' | 'started' | 'late-move-used' | 'slot' | 'same' };
+  | { ok: false; error: 'not-found' | 'closed' | 'started' | 'late-move-used' | 'confirm-late' | 'slot' | 'same' };
 
+/**
+ * Changes the date. Inside the 24 hours the change is free and takes something
+ * away — the booking can no longer be cancelled free — so it only goes
+ * through if the page said that (`lateShown`). A page left open since
+ * yesterday still says "free until", and nobody gives up a right on a screen
+ * that did not mention it.
+ */
 export async function moveBooking(
   ref: string,
   by: 'customer' | 'owner',
-  input: { date: unknown; time: unknown },
+  input: { date: unknown; time: unknown; lateShown?: unknown },
   now = new Date(),
 ): Promise<MoveResult> {
   const view = await bookingView(ref, now);
   if (!view) return { ok: false, error: 'not-found' };
   const { booking, move, facts } = view;
   if (move.kind === 'no') return { ok: false, error: move.why };
+  if (move.late && by === 'customer' && input.lateShown !== true) return { ok: false, error: 'confirm-late' };
   const slot = validNewSlot(input.date, input.time, booking.city, now);
   if (!slot) return { ok: false, error: 'slot' };
   if (slot.date === booking.date && slot.time === booking.time) return { ok: false, error: 'same' };
@@ -415,7 +440,7 @@ export async function moveBooking(
 
 export type CancelResult =
   | { ok: true; late: boolean; fee: FeeNotice | null }
-  | { ok: false; error: 'not-found' | 'closed' | 'confirm-fee'; feeCents?: number | null };
+  | { ok: false; error: 'not-found' | 'closed' | 'started' | 'confirm-fee'; feeCents?: number | null };
 
 /**
  * Cancels the booking. When it costs the fee, the customer must have seen
@@ -431,7 +456,7 @@ export async function cancelBooking(
   const view = await bookingView(ref, now);
   if (!view) return { ok: false, error: 'not-found' };
   const { booking, cancel, facts, signature } = view;
-  if (cancel.kind === 'closed') return { ok: false, error: 'closed' };
+  if (cancel.kind === 'no') return { ok: false, error: cancel.why };
   const fee = cancel.kind === 'fee' ? (signature?.feeCents ?? null) : null;
   if (cancel.kind === 'fee' && input.feeShown !== fee) return { ok: false, error: 'confirm-fee', feeCents: fee };
 
@@ -449,7 +474,7 @@ export async function cancelBooking(
   });
 
   const { notifyAssignedPro } = await import('../dispatch');
-  await notifyAssignedPro(booking, { kind: 'canceled' }).catch((err) => console.error('[bookings] pro notice', err));
+  await notifyAssignedPro(booking, { kind: 'canceled', by: 'customer' }).catch((err) => console.error('[bookings] pro notice', err));
 
   const lang = langOf(view);
   const notice = fee !== null ? await collectLateFee(booking, fee, view.changes, lang) : null;
@@ -467,6 +492,43 @@ export async function cancelBooking(
   });
   await sendEmail({ to: booking.customerEmail, subject, html });
   return { ok: true, late: cancel.kind === 'fee', fee: notice };
+}
+
+/**
+ * The owner sets a booking's status from the panel. Two of them are more than
+ * a word in a column:
+ *
+ *   - CANCELED does what any cancellation does: nobody can still claim the
+ *     job, whoever had it is told, and an invoice nobody paid is taken back.
+ *     It never costs a fee. That is for a customer who cancels late
+ *     (cancelBooking) or leaves the cleaner outside (markNoShow), and this
+ *     says neither.
+ *   - Back from CANCELED, whoever was told not to go is told it is on again.
+ */
+export async function setStatusByOwner(booking: BookingRecord, status: BookingState, now = new Date()): Promise<void> {
+  if (booking.status === status) return;
+  await updateBookingStatus(booking.ref, status);
+  const reopened = booking.status === 'CANCELED' && (status === 'PENDING' || status === 'SCHEDULED');
+  if (status !== 'CANCELED' && !reopened) return;
+
+  if (!reopened) await expireOffers(booking.ref);
+  const hours = hoursBeforeBooking(booking, now);
+  await addBookingChange({
+    bookingRef: booking.ref,
+    kind: reopened ? 'reopen' : 'cancel',
+    by: 'owner',
+    fromDate: booking.date,
+    fromTime: booking.time,
+    hoursBefore: hoursRounded(hours),
+  });
+  // Only for a job that is still ahead.
+  if (hours === null || hours > 0) {
+    const { notifyAssignedPro } = await import('../dispatch');
+    await notifyAssignedPro(booking, reopened ? { kind: 'reopened' } : { kind: 'canceled', by: 'owner' }).catch((err) =>
+      console.error('[bookings] pro notice', err),
+    );
+  }
+  if (!reopened) await settleBookingInvoice(booking.ref);
 }
 
 // ── The cleaner could not get in ────────────────────────────────────────────

@@ -186,3 +186,28 @@ test('two commands spoken back to back do not count the same steps twice', async
   expect(perRoom.length, await rooms.innerText()).toBeGreaterThanOrEqual(1);
   expect(perRoom.reduce((a, b) => a + b, 0), `${perRoom.join(' + ')} of ${total}`).toBeLessThanOrEqual(total);
 });
+
+test('hands-free turned off halfway: the steps are left out, not half counted', async ({ page }) => {
+  test.setTimeout(120_000);
+  const login = adminLogin();
+  test.skip(!login, 'needs ADMIN_EMAIL and ADMIN_PASSWORD');
+
+  await startInKitchen(page, login!);
+  await walk(page, 5);
+  await page.getByRole('button', { name: /Apagar manos libres/ }).click();
+  await expect(page.getByRole('button', { name: /Activar manos libres/ })).toBeVisible();
+  // The phone goes in a pocket, and hears some of the walking and not the rest.
+  await walk(page, 2);
+
+  await page.getByRole('button', { name: 'Me voy' }).click();
+  await page.getByTestId('effort').getByRole('button', { name: '4', exact: true }).click();
+  await page.getByRole('button', { name: 'No, todo bien' }).click();
+  await expect(page.getByText('Trabajo guardado')).toBeVisible({ timeout: 60_000 });
+
+  // How hard it was is kept. The steps are empty: a number would be read as
+  // the whole job's.
+  const summary = page.getByTestId('effort-summary');
+  await expect(summary).toContainText('4 de 10');
+  await expect(summary).not.toContainText('Pasos');
+  await expect(page.getByText(/\d+ pasos/)).toHaveCount(0);
+});

@@ -2,10 +2,13 @@ import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { z } from 'zod';
 import { SESSION_COOKIE, verifySessionToken, can } from '@/lib/auth';
-import { updateBookingStatus, getBookingByRef } from '@/lib/data';
+import { getBookingByRef } from '@/lib/data';
 import { forceAssign, offerJob } from '@/lib/dispatch';
+import type { AfterServiceInvoice } from '@/lib/bookings/invoice';
 
 export const runtime = 'nodejs';
+// Finishing a job pays the pro and makes the invoice: several calls to Stripe.
+export const maxDuration = 60;
 
 const schema = z.object({
   status: z.enum(['PENDING', 'SCHEDULED', 'IN_PROGRESS', 'COMPLETED', 'CANCELED']).optional(),
@@ -13,8 +16,10 @@ const schema = z.object({
    * `re-offer` sends a fresh offer round to available pros.
    * `force-assign` overrides the marketplace and hard-assigns the best pro —
    * for when an offer round goes unclaimed and the customer needs coverage.
+   * `send-invoice` tries again the invoice of a finished job that has none,
+   * and `void-invoice` that of a cancelled one that Stripe still has open.
    */
-  action: z.enum(['re-offer', 'force-assign']).optional(),
+  action: z.enum(['re-offer', 'force-assign', 'send-invoice', 'void-invoice']).optional(),
 });
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ ref: string }> }) {
@@ -28,31 +33,42 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ ref: s
   const parsed = schema.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) return NextResponse.json({ error: 'Invalid input' }, { status: 422 });
 
+  const booking = await getBookingByRef(ref);
+  if (!booking) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+
   let payout: { paid: boolean; amount: number; reason?: string } | undefined;
-  let invoice: { status: string } | undefined;
+  let invoice: AfterServiceInvoice | undefined;
 
   if (parsed.data.status) {
-    await updateBookingStatus(ref, parsed.data.status);
+    const { setStatusByOwner } = await import('@/lib/bookings/actions');
+    await setStatusByOwner(booking, parsed.data.status);
 
     // Completing a job is what triggers the pro's earnings, and the
     // customer's invoice: they pay after the service. Both are idempotent, so
-    // re-marking a job complete never pays or invoices twice.
+    // re-marking a job complete never pays or invoices twice. And separate: a
+    // transfer that fails is no reason not to invoice the customer.
     if (parsed.data.status === 'COMPLETED') {
-      const booking = await getBookingByRef(ref);
-      if (booking) {
-        const { issuePayout } = await import('@/lib/payouts');
-        const result = await issuePayout(booking);
-        payout = { paid: result.paid, amount: result.amount, reason: result.reason };
-        const { invoiceAfterService } = await import('@/lib/bookings/invoice');
-        invoice = await invoiceAfterService(booking);
-      }
+      const { issuePayout } = await import('@/lib/payouts');
+      payout = await issuePayout(booking)
+        .then((r) => ({ paid: r.paid, amount: r.amount, reason: r.reason }))
+        .catch((err) => {
+          console.error('[admin] payout failed', ref, err);
+          return { paid: false, amount: 0, reason: 'error' };
+        });
+      const { invoiceAfterService } = await import('@/lib/bookings/invoice');
+      invoice = await invoiceAfterService(booking);
     }
   }
 
-  if (parsed.data.action) {
-    const booking = await getBookingByRef(ref);
-    if (!booking) return NextResponse.json({ error: 'Not found' }, { status: 404 });
-
+  if (parsed.data.action === 'send-invoice') {
+    if (booking.status !== 'COMPLETED') return NextResponse.json({ error: 'not-completed' }, { status: 409 });
+    const { invoiceAfterService } = await import('@/lib/bookings/invoice');
+    invoice = await invoiceAfterService(booking);
+  } else if (parsed.data.action === 'void-invoice') {
+    if (booking.status !== 'CANCELED') return NextResponse.json({ error: 'not-cancelled' }, { status: 409 });
+    const { settleBookingInvoice } = await import('@/lib/bookings/actions');
+    if (!(await settleBookingInvoice(ref))) return NextResponse.json({ error: 'stripe' }, { status: 502 });
+  } else if (parsed.data.action) {
     const dispatchInput = {
       ref,
       serviceSlug: booking.serviceSlug,

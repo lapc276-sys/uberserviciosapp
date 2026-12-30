@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getBookingByRef } from '@/lib/data';
 import { finishCardSetup, startCardSetup } from '@/lib/bookings/actions';
+import { requestOrigin } from '@/lib/http-origin';
 import { bookingPath } from '@/lib/reports/link';
 import { gate, langFrom, notFound, readJson } from '@/lib/bookings/request';
 
@@ -22,7 +23,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ ref: st
   if (booking.status !== 'PENDING' && booking.status !== 'SCHEDULED') {
     return NextResponse.json({ error: 'closed' }, { status: 409 });
   }
-  const url = await startCardSetup(booking, langFrom(body.lang), new URL(req.url).origin).catch((err) => {
+  const url = await startCardSetup(booking, langFrom(body.lang), requestOrigin(req)).catch((err) => {
     console.error('[reserva] card setup failed', ref, err);
     return null;
   });
@@ -44,7 +45,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ ref: str
     console.error('[reserva] card finish failed', ref, err);
     return false;
   });
-  const back = new URL(bookingPath(ref, token!), url.origin);
+  const back = new URL(bookingPath(ref, token!), requestOrigin(req));
   back.searchParams.set('card', saved ? 'saved' : 'failed');
   return NextResponse.redirect(back, 303);
 }

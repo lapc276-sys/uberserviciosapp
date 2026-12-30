@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { bookingsBetween, markReminderSent, type BookingRecord } from '@/lib/data';
 import { sendEmail, reminderEmail, reviewRequestEmail, winbackEmail, deadlineReminderEmail } from '@/lib/email';
-import { latestSignatures } from '@/lib/bookings/store';
+import { changesForRefs, lateMovesUsed, latestSignatures } from '@/lib/bookings/store';
 import { endSentence, freeUntilLabel } from '@/lib/bookings/policy';
 import { manageUrl } from '@/lib/bookings/actions';
 import { sendSms } from '@/lib/sms';
@@ -49,8 +49,12 @@ export async function GET(req: Request) {
   // Pull a generous window (UTC dates bracket every market's local date).
   // Three days out, so the two-day reminder sees every booking it is for.
   const candidates = await bookingsBetween(utcDateStr(-10), utcDateStr(3));
-  // In the language the customer signed in, with the deadline only if they signed.
-  const signatures = await latestSignatures(candidates.map((b) => b.ref));
+  // In the language the customer signed in. The deadline only if they signed
+  // and it is still true: a booking moved late once costs the fee to cancel
+  // however far off its new date is, and "free until Monday" would be a lie
+  // that ends in a charge.
+  const refs = candidates.map((b) => b.ref);
+  const [signatures, changes] = await Promise.all([latestSignatures(refs), changesForRefs(refs)]);
   // `suppressed` records marketing sends withheld for opted-out recipients —
   // useful as a compliance signal in production logs.
   const summary = { remind48: 0, remind24: 0, remind2: 0, review: 0, followup: 0, suppressed: 0, scanned: candidates.length };
@@ -69,7 +73,7 @@ export async function GET(req: Request) {
     if (active && !b.remind48Sent && hours >= REMIND_48H.min && hours <= REMIND_48H.max) {
       const signature = signatures.get(b.ref);
       const lang = signature?.lang ?? 'en';
-      const freeUntil = signature ? freeUntilLabel(b, lang) : null;
+      const freeUntil = signature && lateMovesUsed(changes.get(b.ref) ?? []) === 0 ? freeUntilLabel(b, lang) : null;
       const link = manageUrl(b.ref);
       const { subject, html } = deadlineReminderEmail({
         lang,

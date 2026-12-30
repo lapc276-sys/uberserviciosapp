@@ -55,10 +55,21 @@ export default defineConfig({
   ],
 
   // Reuses an already-running server so a dev loop doesn't rebuild each time.
-  webServer: {
-    command: 'npm run start',
-    url: 'http://localhost:3000',
-    reuseExistingServer: true,
-    timeout: 180_000,
-  },
+  webServer: [
+    {
+      command: 'npm run start',
+      url: 'http://localhost:3000',
+      reuseExistingServer: true,
+      timeout: 180_000,
+    },
+    {
+      // The same build with the cancellation policy switched on. It is off by
+      // default (lib/bookings/signing.ts), and both have to work.
+      command: 'npm run start',
+      url: 'http://localhost:3001',
+      env: { PORT: '3001', CANCELLATION_SIGNATURE: 'on' },
+      reuseExistingServer: true,
+      timeout: 180_000,
+    },
+  ],
 });

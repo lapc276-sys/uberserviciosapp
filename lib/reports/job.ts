@@ -6,7 +6,14 @@ import { objectNoun } from '../vision/remarks';
 import { spanishLabels, type CrewPlan } from '../vision/plan';
 import { quoteSpread } from '../vision/pricing';
 import { ASK_DISHES_AT, ASK_PUT_AWAY_AT, DISHES, DISHES_TASK, PUT_AWAY } from '../vision/tidying';
-import { ROOM_LABELS_ES, type PropertyAnalysis, type RoomAnalysis, type RoomType, type SoilDimension } from '../vision/types';
+import {
+  ROOM_LABELS_ES,
+  type PropertyAnalysis,
+  type RoomAnalysis,
+  type RoomType,
+  type SoilDimension,
+  type TidyingCounts,
+} from '../vision/types';
 import { taskFor, type RepairRequest } from '../vision/upsell';
 import {
   FREQUENCY_LABELS,
@@ -291,6 +298,25 @@ function heaviestObjects(room: RoomAnalysis, serviceSlug: string, choices: Depth
     .map(([noun]) => noun);
 }
 
+/** The two jobs that are counted instead of seen, as the report names them. */
+const COUNTED: Record<string, { task: string; of: (t: TidyingCounts) => number; saidWithoutCount: boolean }> = {
+  // An older analysis has no count, and says it in the room itself (tidyingLines).
+  [PUT_AWAY]: { task: 'Lleva cada cosa a su sitio', of: (t) => t.elsewhere, saidWithoutCount: true },
+  [DISHES]: { task: DISHES_TASK, of: (t) => t.dishes, saidWithoutCount: false },
+};
+
+/** "unas 9 piezas", "1 pieza": a count of one is not "about one". */
+function about(count: number, one: string, many: string): string {
+  return count === 1 ? one : `unas ${count} ${many}`;
+}
+
+/**
+ * Putting things away and washing dishes. With a "yes", the hours carry every
+ * one that was counted, from the first (tidyingMinutes), so the crew reads
+ * every one: a job that is in the price and not in the instructions is a job
+ * nobody does. Without a "yes" nothing was charged, and a stray cup is not
+ * worth a line: only from the amount the walkthrough itself would ask about.
+ */
 function tidyingLines(room: RoomAnalysis, choices: DepthChoices | undefined) {
   const asked: string[] = [];
   const notAsked: string[] = [];
@@ -299,16 +325,18 @@ function tidyingLines(room: RoomAnalysis, choices: DepthChoices | undefined) {
   const t = room.tidying;
 
   if (t) {
-    if (t.elsewhere >= ASK_PUT_AWAY_AT) {
-      if (putAway === 'deep') asked.push(`Lleva cada cosa a su sitio: unas ${t.elsewhere} son de otro cuarto`);
-      else if (putAway === 'surface')
+    if (putAway === 'deep' && t.elsewhere > 0) {
+      asked.push(`Lleva cada cosa a su sitio: ${about(t.elsewhere, '1 es de otro cuarto', 'son de otro cuarto')}`);
+    } else if (t.elsewhere >= ASK_PUT_AWAY_AT) {
+      if (putAway === 'surface')
         notAsked.push(`No pidió llevar las cosas a su sitio: apártalas solo para limpiar (unas ${t.elsewhere} son de otro cuarto)`);
-      else notAsked.push(`Unas ${t.elsewhere} cosas parecen de otro cuarto. No se preguntó: apártalas solo para limpiar`);
+      else if (!putAway) notAsked.push(`Unas ${t.elsewhere} cosas parecen de otro cuarto. No se preguntó: apártalas solo para limpiar`);
     }
-    if (t.dishes >= ASK_DISHES_AT) {
-      if (dishes === 'deep') asked.push(`${DISHES_TASK}: unas ${t.dishes} piezas`);
-      else if (dishes === 'surface') notAsked.push(`No pidió lavar los platos (hay unas ${t.dishes} piezas)`);
-      else notAsked.push(`Hay unas ${t.dishes} piezas por lavar. No se preguntó y no está en las horas`);
+    if (dishes === 'deep' && t.dishes > 0) {
+      asked.push(`${DISHES_TASK}: ${about(t.dishes, '1 pieza', 'piezas')}`);
+    } else if (t.dishes >= ASK_DISHES_AT) {
+      if (dishes === 'surface') notAsked.push(`No pidió lavar los platos (hay unas ${t.dishes} piezas)`);
+      else if (!dishes) notAsked.push(`Hay unas ${t.dishes} piezas por lavar. No se preguntó y no está en las horas`);
     }
   } else if (putAway === 'deep') {
     // An older walkthrough asked without a count, and promised no minutes.
@@ -427,17 +455,21 @@ export function buildJobReport(source: ReportSource, brief?: JobBrief): JobRepor
   const roomTotal = ranked.reduce((sum, r) => sum + r.minutes, 0);
   const summary = summarize(ranked, roomTotal);
 
-  // What was said yes to in the walkthrough but never reached the hours:
-  // the final look did not see the object, so nothing was charged for it.
+  // What was said yes to in the walkthrough but never reached the hours: the
+  // final look did not see the object, or counted no dishes, so nothing was
+  // charged for it.
   const askedUnpriced: string[] = [];
   for (const [key, depth] of Object.entries(choices ?? {})) {
     if (depth !== 'deep') continue;
     const [type, object] = key.includes(':') ? (key.split(':', 2) as [RoomType, string]) : [undefined, key];
-    if (!object || object === PUT_AWAY || object === DISHES) continue;
+    if (!object) continue;
     const types = type ? [type] : ([...new Set(rooms.map((r) => r.type))] as RoomType[]);
-    const priced = types.some((t) => askedObjects.get(t)?.has(object));
+    const counted = COUNTED[object];
+    const priced = counted
+      ? rooms.some((r) => types.includes(r.type) && (r.tidying ? counted.of(r.tidying) > 0 : counted.saidWithoutCount))
+      : types.some((t) => askedObjects.get(t)?.has(object));
     if (priced) continue;
-    const task = taskFor(object, type ?? 'other');
+    const task = counted ? counted.task : taskFor(object, type ?? 'other');
     if (!task) continue;
     const where = type ? ROOM_LABELS_ES[type] ?? type : undefined;
     const line = where ? `${task} (${where})` : task;

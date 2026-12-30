@@ -822,8 +822,14 @@ export function JobTimer({ analysisId }: { analysisId?: string }) {
         <button
           type="button"
           onClick={async () => {
-            if (handsFree) await stopFilming();
-            else setAskingHf(true);
+            if (handsFree) {
+              // The steps end with it. In a hand or a pocket the phone hears
+              // half of them, and half a count reads like a whole one: the
+              // room she is in, and the job's total, stay empty instead.
+              meterRef.current?.stop();
+              meterRef.current = null;
+              await stopFilming();
+            } else setAskingHf(true);
           }}
           className="min-h-[48px] w-full rounded-xl border-2 text-sm font-medium dark:border-white/15"
         >

@@ -25,7 +25,8 @@ const FREQ: { value: Frequency; label: string; note: string }[] = [
 // The same slots a booking can later be moved to (lib/bookings/policy.ts).
 const TIMES: readonly string[] = BOOKING_TIMES;
 
-export function BookingForm() {
+/** `signing`: whether the cancellation policy is signed here (lib/bookings/signing.ts). Off, there is no late fee and nothing to sign. */
+export function BookingForm({ signing }: { signing: boolean }) {
   const params = useSearchParams();
   const initialService = params.get('service') ?? services[0].slug;
 
@@ -48,7 +49,7 @@ export function BookingForm() {
     cardUrl: string | null;
   } | null>(null);
   const [error, setError] = useState('');
-  // The cancellation policy, signed in the last step.
+  // The cancellation policy, signed in the last step (only when `signing`).
   const [policyLang, setPolicyLang] = useState<Lang>('en');
   const [signName, setSignName] = useState('');
   const [accepted, setAccepted] = useState(false);
@@ -83,7 +84,12 @@ export function BookingForm() {
   });
   // A change to what the fee depends on makes the server's old answer stale.
   useEffect(() => setServerFee(undefined), [quote?.low, promoResult]);
-  const signed = accepted && cleanSignedName(signName) !== null;
+  // The tick is for the text that was on the screen. Back in an earlier step,
+  // another date, home or promo is another text, and a tick left on would sign
+  // words nobody read. The language alone does not count: same terms.
+  const terms = [service.name, date, time, contact.city, shownFee].join('|');
+  useEffect(() => setAccepted(false), [terms]);
+  const signed = !signing || (accepted && cleanSignedName(signName) !== null);
 
   async function applyPromo() {
     const code = promoCode.trim();
@@ -118,7 +124,7 @@ export function BookingForm() {
           time,
           ...contact,
           promoCode: promoCode.trim() || undefined,
-          signature: { name: signName, accepted, lang: policyLang, fee: shownFee },
+          signature: signing ? { name: signName, accepted, lang: policyLang, fee: shownFee } : undefined,
         }),
       });
       const data = await res.json();
@@ -355,16 +361,18 @@ export function BookingForm() {
               <label className="text-sm font-medium">Notes (optional)</label>
               <textarea value={contact.notes} onChange={(e) => setContact({ ...contact, notes: e.target.value })} rows={3} className="mt-2 w-full rounded-xl border bg-white px-4 py-3 text-sm outline-none focus:border-brand-400 dark:bg-white/5" placeholder="Pets, entry instructions, focus areas…" />
             </div>
-            <PolicySignature
-              text={policy}
-              lang={policyLang}
-              onLang={setPolicyLang}
-              name={signName}
-              onName={setSignName}
-              accepted={accepted}
-              onAccepted={setAccepted}
-              placeholder={contact.name}
-            />
+            {signing && (
+              <PolicySignature
+                text={policy}
+                lang={policyLang}
+                onLang={setPolicyLang}
+                name={signName}
+                onName={setSignName}
+                accepted={accepted}
+                onAccepted={setAccepted}
+                placeholder={contact.name}
+              />
+            )}
             {error && <p className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-600 dark:bg-red-950/30">{error}</p>}
           </div>
         )}
@@ -434,7 +442,7 @@ export function BookingForm() {
         </div>
         <p className="mt-5 text-xs text-slate-400">
           You’re only charged after the service. Free cancellation up to 24h before
-          {shownFee !== null ? `; later, a ${formatFee(shownFee)} fee` : ''}.
+          {signing && shownFee !== null ? `; later, a ${formatFee(shownFee)} fee` : ''}.
         </p>
       </aside>
     </div>

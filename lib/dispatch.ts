@@ -141,22 +141,26 @@ export async function forceAssign(input: DispatchInput): Promise<ProRecord | nul
 }
 
 /**
- * Tells the pro holding a booking that the customer changed it: cancelled, or
+ * Tells the pro holding a booking that it changed: cancelled, on again, or
  * moved to another day (lib/bookings). A cleaner nobody told turns up at a
  * door nobody opens. The job stays theirs after a move; if the new day does
  * not suit them they say so, and the job goes back to the marketplace.
  */
 export async function notifyAssignedPro(
   booking: Pick<BookingRecord, 'ref' | 'proId' | 'serviceSlug' | 'date' | 'time' | 'city'>,
-  change: { kind: 'canceled' } | { kind: 'moved'; date: string; time: string },
+  change: { kind: 'canceled'; by: 'customer' | 'owner' } | { kind: 'reopened' } | { kind: 'moved'; date: string; time: string },
 ): Promise<void> {
   if (!booking.proId) return;
   const pro = await getProById(booking.proId);
   if (!pro?.phone) return;
   const what = getService(booking.serviceSlug)?.shortName ?? 'Cleaning';
+  const job = `${what} on ${booking.date} at ${booking.time}, ${booking.city}. Ref ${booking.ref}.`;
+  const cannot = "If you can't make it, reply and we'll offer it again.";
   const text =
     change.kind === 'canceled'
-      ? `${site.name}: Cancelled by the customer — ${what} on ${booking.date} at ${booking.time}, ${booking.city}. Ref ${booking.ref}. You don't need to go.`
-      : `${site.name}: New date — ${what} moved from ${booking.date} ${booking.time} to ${change.date} ${change.time}, ${booking.city}. Ref ${booking.ref}. If you can't make it, reply and we'll offer it again.`;
+      ? `${site.name}: Cancelled${change.by === 'customer' ? ' by the customer' : ''} — ${job} You don't need to go.`
+      : change.kind === 'reopened'
+        ? `${site.name}: Back on — ${job} ${cannot}`
+        : `${site.name}: New date — ${what} moved from ${booking.date} ${booking.time} to ${change.date} ${change.time}, ${booking.city}. Ref ${booking.ref}. ${cannot}`;
   await sendSms(pro.phone, text);
 }

@@ -189,7 +189,7 @@ export async function createBooking(input: NewBookingInput): Promise<BookingReco
   };
 
   if (!isDbConfigured || !prisma) {
-    memory.bookings.unshift(record);
+    memory.bookings.unshift({ ...record });
     return record;
   }
 
@@ -311,6 +311,7 @@ export async function createLead(input: LeadInput): Promise<void> {
 }
 
 // ── Invoices ─────────────────────────────────────────────────────────────────
+/** A booking's one invoice record: written the first time, replaced after that. */
 export async function createInvoice(input: {
   ref: string;
   amount: number; // cents
@@ -318,6 +319,7 @@ export async function createInvoice(input: {
   status?: 'DRAFT' | 'SENT' | 'PAID' | 'VOID';
 }): Promise<void> {
   if (!isDbConfigured || !prisma) {
+    memory.invoices = memory.invoices.filter((i) => i.ref !== input.ref);
     memory.invoices.unshift({ ref: input.ref, amount: input.amount, status: input.status ?? 'SENT', stripeId: input.stripeId });
     return;
   }
@@ -325,14 +327,32 @@ export async function createInvoice(input: {
   if (!booking) return;
   await prisma.invoice.upsert({
     where: { bookingId: booking.id },
-    update: { amount: input.amount, stripeId: input.stripeId, status: input.status ?? 'SENT' },
+    // null and not undefined: a new invoice must not keep the old one's id.
+    update: { amount: input.amount, stripeId: input.stripeId ?? null, status: input.status ?? 'SENT' },
     create: { bookingId: booking.id, amount: input.amount, stripeId: input.stripeId, status: input.status ?? 'SENT' },
   });
 }
 
 export type InvoiceStatus = 'DRAFT' | 'SENT' | 'PAID' | 'VOID';
 
-/** The invoice made for a booking when it was booked (lib/automations.ts), if any. */
+/** The invoice record of each of these bookings, for those that have one. */
+export async function invoicesForRefs(refs: string[]): Promise<Map<string, { status: InvoiceStatus; amount: number }>> {
+  const out = new Map<string, { status: InvoiceStatus; amount: number }>();
+  if (refs.length === 0) return out;
+  if (!isDbConfigured || !prisma) {
+    const wanted = new Set(refs);
+    for (const i of memory.invoices) if (wanted.has(i.ref)) out.set(i.ref, { status: i.status as InvoiceStatus, amount: i.amount });
+    return out;
+  }
+  const rows = await prisma.invoice.findMany({
+    where: { booking: { ref: { in: refs } } },
+    include: { booking: { select: { ref: true } } },
+  });
+  for (const row of rows) out.set(row.booking.ref, { status: row.status as InvoiceStatus, amount: row.amount });
+  return out;
+}
+
+/** The invoice made for a booking (lib/bookings/invoice.ts), if any. */
 export async function getBookingInvoice(
   ref: string,
 ): Promise<{ stripeId: string | null; status: InvoiceStatus; amount: number } | null> {
@@ -1107,7 +1127,10 @@ export async function unsubscribe(email: string): Promise<void> {
 /** A single booking by reference, for the pro-facing job view. */
 export async function getBookingByRef(ref: string): Promise<BookingRecord | null> {
   if (!isDbConfigured || !prisma) {
-    return memory.bookings.find((b) => b.ref === ref) ?? null;
+    // A copy, as the database gives: changing the booking must not rewrite the
+    // one somebody is holding to say what it was before.
+    const found = memory.bookings.find((b) => b.ref === ref);
+    return found ? { ...found } : null;
   }
   const row = await prisma.booking.findUnique({
     where: { ref },

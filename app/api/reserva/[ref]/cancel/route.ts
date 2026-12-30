@@ -3,6 +3,8 @@ import { cancelBooking } from '@/lib/bookings/actions';
 import { gate, notFound, readJson } from '@/lib/bookings/request';
 
 export const runtime = 'nodejs';
+// The fee may take several tries before its answer is certain (lib/stripe.ts).
+export const maxDuration = 60;
 
 /**
  * The customer cancels their booking. Inside the 24 hours it costs the signed

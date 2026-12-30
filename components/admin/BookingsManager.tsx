@@ -2,8 +2,9 @@
 
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
-import { UserPlus, Loader2, Send, Link2, DoorClosed } from 'lucide-react';
+import { UserPlus, Loader2, Send, Link2, DoorClosed, FileText } from 'lucide-react';
 import { formatCurrency } from '@/lib/utils';
+import type { AfterServiceInvoice } from '@/lib/bookings/invoice';
 
 interface Booking {
   ref: string;
@@ -15,13 +16,15 @@ interface Booking {
   quoteLow: number | null;
   status: string;
   proName: string | null;
+  /** The invoice for the job itself, made when it is marked done (lib/bookings/invoice.ts). */
+  invoice?: { status: 'DRAFT' | 'SENT' | 'PAID' | 'VOID'; cents: number } | null;
   /** The cancellation policy for this booking (lib/bookings). */
   policy?: {
     signedAt: string | null;
     feeCents: number | null;
     card: string | null;
-    fee: { state: 'charged' | 'invoiced' | 'paid' | 'owed' | 'failed'; cents: number | null } | null;
-    lastChange: string | null;
+    fee: { state: 'charged' | 'invoiced' | 'paid' | 'owed' | 'failed' | 'unclear'; cents: number | null } | null;
+    lastChange: { kind: string; by: string } | null;
     refundDue?: boolean;
     customerLink: string | null;
     noShowOpen: boolean;
@@ -40,11 +43,65 @@ const FEE_WORDS: Record<string, string> = {
   failed: 'cargo sin cobrar',
 };
 
-const CHANGE_WORDS: Record<string, string> = {
-  move: 'fecha cambiada',
-  cancel: 'cancelada por el cliente',
-  no_show: 'no pudimos entrar',
-};
+function feeLine(fee: { state: string; cents: number | null }): string {
+  // Collecting again on a guess is how a customer pays twice.
+  if (fee.state === 'unclear') return `cargo de ${money(fee.cents)} en duda: mira en Stripe si se cobró antes de cobrarlo otra vez`;
+  return `${FEE_WORDS[fee.state]} ${money(fee.cents)}`;
+}
+
+function changeLine(change: { kind: string; by: string }, status: string): string | null {
+  if (change.kind === 'move') return 'fecha cambiada';
+  // Reopened since: the row above says where it stands now.
+  if (status !== 'CANCELED') return null;
+  if (change.kind === 'no_show') return 'no pudimos entrar';
+  return change.by === 'customer' ? 'cancelada por el cliente' : 'cancelada desde el panel';
+}
+
+/**
+ * Where the invoice for the job stands, and what is left to do about it. Null
+ * when there is nothing to say. `action`: it needs somebody, and this is the
+ * button for it.
+ */
+function invoiceLine(b: Booking): { text: string; action?: 'send-invoice' | 'void-invoice' } | null {
+  const inv = b.invoice;
+  if (b.status === 'CANCELED') {
+    // It should have been voided with the booking, and was not: Stripe is
+    // still asking the customer for a cleaning that will not happen.
+    return inv && (inv.status === 'SENT' || inv.status === 'DRAFT')
+      ? { text: `Factura de ${money(inv.cents)} sin anular`, action: 'void-invoice' }
+      : null;
+  }
+  if (inv?.status === 'PAID') return { text: `Factura pagada · ${money(inv.cents)}` };
+  if (inv?.status === 'SENT') return { text: `Factura enviada · ${money(inv.cents)}` };
+  if (b.status !== 'COMPLETED') return null;
+  return {
+    text: inv?.status === 'DRAFT' ? `Factura sin mandar · ${money(inv.cents)}` : 'Sin factura',
+    action: 'send-invoice',
+  };
+}
+
+/** What came of making the invoice, in words. `link`: the customer does not have it by email. */
+function invoiceNote(inv: AfterServiceInvoice): { text: string; link?: string } {
+  switch (inv.status) {
+    case 'sent': {
+      const amount = money(inv.amount * 100);
+      const link = inv.hostedUrl ?? undefined;
+      if (inv.email === 'sent') return { text: `Factura de ${amount} enviada por correo.` };
+      if (inv.email === 'test') return { text: `Factura de prueba de ${amount} hecha. En modo de prueba, Stripe no manda correos.`, link };
+      return { text: `La factura de ${amount} está hecha, pero el correo no salió. Mándale ${link ? 'este enlace' : 'el enlace que sale en Stripe'}.`, link };
+    }
+    case 'draft':
+      return { text: `Factura de ${money(inv.amount * 100)} anotada. Stripe no está configurado: cóbrala a mano.` };
+    case 'exists':
+      return { text: 'El cliente ya tenía la factura: no se mandó otra.' };
+    case 'paid':
+      return { text: 'La factura ya está pagada.' };
+    case 'nothing':
+      return { text: 'No hay nada que facturar: el precio es $0.' };
+    case 'failed':
+      return { text: 'No se pudo hacer la factura. Prueba otra vez con «Mandar la factura».' };
+  }
+}
 
 const STATUSES = ['PENDING', 'SCHEDULED', 'IN_PROGRESS', 'COMPLETED', 'CANCELED'];
 
@@ -56,23 +113,48 @@ const STATUS_STYLES: Record<string, string> = {
   CANCELED: 'bg-red-50 text-red-600 dark:bg-red-950/30',
 };
 
-export function BookingsManager({ bookings }: { bookings: Booking[] }) {
+/** `smsOn`: whether text messages really go out, so that the panel does not say somebody was told when nobody was. */
+export function BookingsManager({ bookings, smsOn }: { bookings: Booking[]; smsOn: boolean }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [busy, setBusy] = useState<string>('');
 
+  /** What the last click on a booking came to, beside the button that did it. */
+  const [note, setNote] = useState<{ ref: string; at: 'policy' | 'status'; text: string; link?: string } | null>(null);
+
   async function patch(ref: string, body: object) {
     setBusy(ref);
-    await fetch(`/api/admin/bookings/${ref}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    setNote(null);
+    try {
+      const res = await fetch(`/api/admin/bookings/${ref}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json().catch(() => ({}))) as { invoice?: AfterServiceInvoice; error?: string };
+      if (!res.ok) {
+        setNote({ ref, at: 'status', text: data.error === 'stripe' ? 'Stripe no la anuló. Prueba otra vez.' : 'No se pudo guardar. Prueba otra vez.' });
+      } else if (data.invoice) setNote({ ref, at: 'status', ...invoiceNote(data.invoice) });
+    } catch {
+      setNote({ ref, at: 'status', text: 'Sin conexión. Mira cómo quedó antes de probar otra vez.' });
+    }
     setBusy('');
     startTransition(() => router.refresh());
   }
 
-  const [note, setNote] = useState<{ ref: string; text: string } | null>(null);
+  function setStatus(b: Booking, status: string) {
+    // Cancelling tells whoever was going and voids the invoice: too much for a
+    // slip on a menu.
+    if (status === 'CANCELED') {
+      const pro = !b.proName
+        ? 'Al cliente no le llega ningún aviso: avísale tú.'
+        : smsOn
+          ? `${b.proName} recibe un SMS para que no vaya. Al cliente no le llega ningún aviso: avísale tú.`
+          : `Avisa tú al cliente y a ${b.proName}: no les llega ningún mensaje.`;
+      if (!window.confirm(`¿Cancelar la reserva ${b.ref}? No se cobra ningún cargo. ${pro}`)) return;
+    }
+    void patch(b.ref, { status });
+  }
 
   /** "No pudimos entrar": closes the booking and takes the fee the customer signed for. */
   async function noShow(b: Booking) {
@@ -82,7 +164,7 @@ export function BookingsManager({ bookings }: { bookings: Booking[] }) {
     const res = await fetch(`/api/admin/bookings/${b.ref}/no-show`, { method: 'POST' });
     const data = await res.json().catch(() => ({}));
     setBusy('');
-    setNote({ ref: b.ref, text: res.ok ? 'Reserva cerrada y cargo en camino.' : `No se pudo: ${data.error ?? res.status}` });
+    setNote({ ref: b.ref, at: 'policy', text: res.ok ? 'Reserva cerrada.' : `No se pudo: ${data.error ?? res.status}` });
     startTransition(() => router.refresh());
   }
 
@@ -90,7 +172,7 @@ export function BookingsManager({ bookings }: { bookings: Booking[] }) {
     if (!b.policy?.customerLink) return;
     const url = `${window.location.origin}${b.policy.customerLink}`;
     await navigator.clipboard?.writeText(url).catch(() => {});
-    setNote({ ref: b.ref, text: 'Enlace del cliente copiado.' });
+    setNote({ ref: b.ref, at: 'policy', text: 'Enlace del cliente copiado.' });
   }
 
   if (bookings.length === 0) {
@@ -118,7 +200,10 @@ export function BookingsManager({ bookings }: { bookings: Booking[] }) {
           </tr>
         </thead>
         <tbody>
-          {bookings.map((b) => (
+          {bookings.map((b) => {
+            const invoice = invoiceLine(b);
+            const change = b.policy?.lastChange ? changeLine(b.policy.lastChange, b.status) : null;
+            return (
             <tr key={b.ref} className="border-b last:border-0">
               <td className="p-4 font-mono text-xs">{b.ref}</td>
               <td className="p-4">{b.customerName}<span className="block text-xs text-slate-400">{b.city}</span></td>
@@ -161,13 +246,9 @@ export function BookingsManager({ bookings }: { bookings: Booking[] }) {
                   <span className="block text-slate-400">Sin firmar · no hay cargo</span>
                 )}
                 {b.policy?.card && <span className="block text-slate-500">Tarjeta {b.policy.card}</span>}
-                {b.policy?.lastChange && CHANGE_WORDS[b.policy.lastChange] && (
-                  <span className="block text-slate-500">{CHANGE_WORDS[b.policy.lastChange]}</span>
-                )}
+                {change && <span className="block text-slate-500">{change}</span>}
                 {b.policy?.fee && (
-                  <span className="block font-medium text-amber-700 dark:text-amber-300">
-                    {FEE_WORDS[b.policy.fee.state]} {money(b.policy.fee.cents)}
-                  </span>
+                  <span className="block font-medium text-amber-700 dark:text-amber-300">{feeLine(b.policy.fee)}</span>
                 )}
                 {b.policy?.refundDue && (
                   <span className="block font-medium text-amber-700 dark:text-amber-300">
@@ -194,7 +275,7 @@ export function BookingsManager({ bookings }: { bookings: Booking[] }) {
                     </button>
                   )}
                 </div>
-                {note?.ref === b.ref && <span className="mt-1 block text-slate-500">{note.text}</span>}
+                {note?.ref === b.ref && note.at === 'policy' && <span className="mt-1 block text-slate-500">{note.text}</span>}
               </td>
               <td className="p-4">
                 <span className={`rounded-full px-2.5 py-0.5 text-xs ${STATUS_STYLES[b.status] ?? STATUS_STYLES.PENDING}`}>{b.status}</span>
@@ -202,15 +283,43 @@ export function BookingsManager({ bookings }: { bookings: Booking[] }) {
               <td className="p-4">
                 <select
                   value={b.status}
-                  onChange={(e) => patch(b.ref, { status: e.target.value })}
+                  onChange={(e) => setStatus(b, e.target.value)}
                   disabled={busy === b.ref || pending}
                   className="rounded-lg border bg-white px-2 py-1 text-xs outline-none focus:border-brand-400 dark:bg-white/5"
                 >
                   {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
                 </select>
+                <div className="mt-1.5 max-w-[14rem] space-y-1 text-xs" data-testid={`invoice-${b.ref}`}>
+                  {invoice && (
+                    <span className={`block ${invoice.action ? 'font-medium text-amber-700 dark:text-amber-300' : 'text-slate-500'}`}>
+                      {invoice.text}
+                    </span>
+                  )}
+                  {invoice?.action && (
+                    <button
+                      onClick={() => patch(b.ref, { action: invoice.action })}
+                      disabled={busy === b.ref}
+                      className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] text-slate-600 disabled:opacity-50 dark:text-slate-300"
+                    >
+                      {busy === b.ref ? <Loader2 className="h-3 w-3 animate-spin" /> : <FileText className="h-3 w-3" />}{' '}
+                      {invoice.action === 'send-invoice' ? 'Mandar la factura' : 'Anular la factura'}
+                    </button>
+                  )}
+                  {note?.ref === b.ref && note.at === 'status' && (
+                    <span className="block text-slate-500" role="status">
+                      {note.text}{' '}
+                      {note.link && (
+                        <a href={note.link} target="_blank" rel="noopener noreferrer" className="break-all font-medium text-brand-700 underline dark:text-brand-300">
+                          Abrir la factura
+                        </a>
+                      )}
+                    </span>
+                  )}
+                </div>
               </td>
             </tr>
-          ))}
+            );
+          })}
         </tbody>
       </table>
     </div>

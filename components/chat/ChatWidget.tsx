@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { MessageSquare, X, Send, Loader2 } from 'lucide-react';
 import { site } from '@/lib/config/site';
+import { reachUs } from '@/lib/contact';
 
 interface Msg {
   role: 'user' | 'assistant';
@@ -47,7 +48,7 @@ export function ChatWidget() {
       const data = await res.json();
       setMessages((m) => [...m, { role: 'assistant', content: data.reply ?? 'Sorry, please try again.' }]);
     } catch {
-      setMessages((m) => [...m, { role: 'assistant', content: 'Something went wrong. You can also call us at ' + site.phone }]);
+      setMessages((m) => [...m, { role: 'assistant', content: `Something went wrong. You can also ${reachUs()}.` }]);
     } finally {
       setLoading(false);
     }

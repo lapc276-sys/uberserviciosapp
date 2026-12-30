@@ -20,10 +20,16 @@ import { hoursUntil, zonedToInstant } from '../timezone';
  *   - Without a signature there is no fee: an older booking, or one made
  *     another way, cancels free. Nothing is charged on terms nobody accepted.
  *
+ *   - Once the start time has passed, the customer can no longer cancel from
+ *     their link. By then somebody is cleaning, or has finished and is waiting
+ *     to be paid: "cancel" would mean half the price for a job that was done.
+ *     The owner still can.
+ *
  * Same for every customer, always: the fee comes from the booking's price,
  * never from who the customer is or what they did before (the pricing rule in
  * CLAUDE.md). And it is not legal advice: a lawyer reads it before it is the
- * text a customer signs in production.
+ * text a customer signs in production, and until then nobody is asked to sign
+ * it (signing.ts).
  *
  * Pure functions and plain data, so the booking form can show exactly the
  * text the server will store.
@@ -149,11 +155,12 @@ export interface PolicyFacts {
 export type CancelOutcome =
   | { kind: 'free'; why: 'in-time' | 'unsigned' | 'unknown-time' }
   | { kind: 'fee'; why: 'late' | 'after-late-move' }
-  | { kind: 'closed' };
+  | { kind: 'no'; why: 'closed' | 'started' };
 
-/** What cancelling now would cost. */
+/** Whether the customer can cancel now, and what it would cost. */
 export function cancelOutcome(f: PolicyFacts): CancelOutcome {
-  if (!OPEN.includes(f.status)) return { kind: 'closed' };
+  if (!OPEN.includes(f.status)) return { kind: 'no', why: 'closed' };
+  if (f.hoursBefore !== null && f.hoursBefore <= 0) return { kind: 'no', why: 'started' };
   if (!f.signed) return { kind: 'free', why: 'unsigned' };
   if (f.lateMoves > 0) return { kind: 'fee', why: 'after-late-move' };
   // A date the code cannot read is a data problem, never a reason to charge.

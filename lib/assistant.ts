@@ -1,9 +1,11 @@
 import { services } from './config/services';
 import { cities } from './config/cities';
 import { site } from './config/site';
+import { reachUs } from './contact';
 import { calculateQuote } from './quote';
 import { DEFAULT_MODEL, askModel } from './vision/models';
 import { FREE_CANCEL_HOURS } from './bookings/policy';
+import { signingEnabled } from './bookings/signing';
 
 /**
  * The Klaudy assistant brain — shared by every channel (web chat, WhatsApp,
@@ -28,15 +30,20 @@ export function buildSystemPrompt(channel: 'web' | 'whatsapp' = 'web'): string {
     channel === 'whatsapp'
       ? 'You are replying on WhatsApp. Keep messages short and mobile-friendly. Use line breaks, not markdown tables. One emoji max.'
       : 'You are the website chat assistant.';
+  // What a late cancellation costs is what the customer signed, and while the
+  // signature is off (lib/bookings/signing.ts) it costs nothing.
+  const lateTerms = signingEnabled()
+    ? 'With less than that, the date can be changed once for free, and cancelling costs half the lowest price in the quote, as signed when booking.'
+    : 'With less than that there is no fee either, but somebody has set that time aside: ask them to do it as early as they can.';
 
   return `You are the friendly, concise booking assistant for ${site.name}, an automated home-services company (${site.tagline}).
 Goal: help customers get a quote and book. Be warm, brief, and always move toward a booking. ${channelNote}
 
 Company facts:
-- Phone: ${site.phone} · Email: ${site.email} · Hours: ${site.hours}
+- To reach us: ${reachUs()} · Hours: ${site.hours}
 - Licensed & insured, background-checked pros, satisfaction guaranteed.
 - Payment: all major cards via secure checkout. Recurring plans get up to 20% off.
-- Cancelling or changing the date: free up to ${FREE_CANCEL_HOURS} hours before the cleaning. With less than that, the date can be changed once for free, and cancelling costs half the lowest price in the quote, as signed when booking. The customer does both from the booking link in their confirmation.
+- Cancelling or changing the date: free up to ${FREE_CANCEL_HOURS} hours before the cleaning. ${lateTerms} The customer does both from the booking link in their confirmation.
 - Service areas: ${areas}.
 
 Services & starting prices:
@@ -82,9 +89,13 @@ export function fallbackReply(userText: string): string {
     return `We accept all major cards through secure checkout. You're only charged after the service. Ready to book? → ${site.url}/book`;
   }
   if (t.includes('cancel') || t.includes('reschedul') || t.includes('reagend')) {
-    return `No problem — you can reschedule or cancel free up to ${FREE_CANCEL_HOURS} hours before your appointment from your confirmation email or by calling ${site.phone}. After that you can still change the date once for free, but cancelling costs half the lowest price you were quoted.`;
+    return `No problem — you can reschedule or cancel free up to ${FREE_CANCEL_HOURS} hours before your appointment from the link in your confirmation email${site.phone ? ` or by calling ${site.phone}` : ''}.${
+      signingEnabled()
+        ? ' After that you can still change the date once for free, but cancelling costs half the lowest price you were quoted.'
+        : ' If something comes up later than that, tell us as early as you can.'
+    }`;
   }
-  return `I can help with quotes, availability and booking for cleaning services. Tell me the service and your home size, or book instantly at ${site.url}/book. You can also reach us at ${site.phone}.`;
+  return `I can help with quotes, availability and booking for cleaning services. Tell me the service and your home size, or book instantly at ${site.url}/book. You can also ${reachUs()}.`;
 }
 
 /**

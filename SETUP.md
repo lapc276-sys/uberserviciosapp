@@ -195,19 +195,31 @@ Las cotizaciones de demostración (sin `OPENAI_API_KEY`) salen en la lista pero 
    - `STRIPE_WEBHOOK_SECRET` = `whsec_…`
 6. Vuelve a publicar.
 
-✅ **Resultado:** cuando marcas un trabajo como **COMPLETED** en `/admin/bookings`, se genera su **factura de Stripe** (el cliente paga después del servicio, como dice la web); al pagarse se marca PAID en tu panel. La factura la envía Stripe por correo según la configuración de facturas de tu cuenta: haz una reserva de prueba en modo test, márcala como hecha y comprueba que el correo llega.
+✅ **Resultado:** cuando marcas un trabajo como **COMPLETED** en `/admin/bookings`, se hace su **factura de Stripe** y se le manda al cliente por correo (paga después del servicio, como dice la web). Al pagarse, sale como pagada en tu panel. Al lado de cada reserva se lee en qué quedó su factura; si algo falló, ahí está el botón **Mandar la factura**.
 
-Y la **política de cancelación** empieza a cobrar:
-- al reservar, el cliente guarda una tarjeta en la página de Stripe, sin que
-  se le cobre nada;
+⚠️ **Con la clave de prueba (`sk_test_…`) Stripe no manda correos**, y el panel te lo dice. Para comprobar que el correo llega hace falta la clave real (`sk_live_…`): haz una reserva a tu nombre, **sin limpiador asignado** (si lo tiene, marcarla como hecha le paga), márcala como **COMPLETED** y luego como **CANCELED**. Al cancelarla, la factura se anula sola.
+
+#### La firma de cancelación (apagada hasta que la lea un abogado)
+
+El formulario puede pedir que el cliente firme la política de cancelación. **Empieza apagada**: mientras lo esté, cancelar no tiene cargo.
+
+1. Dale el texto a un abogado. Es la función `policyText`, en
+   `lib/bookings/policy.ts`, en español y en inglés.
+2. Cuando te dé el visto bueno, en **Secrets** (en Vercel, **Environment
+   Variables**): `CANCELLATION_SIGNATURE` = `on`.
+3. Vuelve a publicar.
+
+Desde ese momento:
+- al reservar, el cliente firma y guarda una tarjeta en la página de Stripe,
+  sin que se le cobre nada;
 - si cancela con menos de 24 horas, o quien va a limpiar no puede entrar, se le
   cobra la mitad del precio más bajo de su cotización;
 - si no hay tarjeta, o la tarjeta es rechazada, le llega una factura por esa
   misma cantidad.
 
 Sin Stripe, el cargo queda anotado como pendiente en `/admin/bookings` para
-cobrarlo a mano. **Antes de cobrar a clientes de verdad, que un abogado lea el
-texto que firman** (`lib/bookings/policy.ts`).
+cobrarlo a mano. Si alguna vez dice **«en duda»**, mira en Stripe si se cobró
+antes de cobrarlo otra vez.
 
 ### 4b. Activar pagos a los pros (Stripe Connect)
 
@@ -586,6 +598,8 @@ demostración.
 | 2 | Base de datos (Postgres de Replit o Supabase) | `DATABASE_URL` | ☐ |
 | 3 | Admin | `AUTH_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | ☐ |
 | 4 | Stripe | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | ☐ |
+| 4 | Firma de cancelación, **después** de que la lea un abogado | `CANCELLATION_SIGNATURE` = `on` | ☐ |
+| 5 | Cómo te contactan los clientes | `NEXT_PUBLIC_WHATSAPP`, `NEXT_PUBLIC_CONTACT_PHONE`, `NEXT_PUBLIC_CONTACT_EMAIL` | ☐ |
 | 5 | Dominio | `NEXT_PUBLIC_SITE_URL` | ☐ |
 | 6 | Resend | `RESEND_API_KEY`, `RESEND_FROM` | ☐ |
 | 7 | Twilio | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` | ☐ |
@@ -821,6 +835,7 @@ Proyecto → **Settings → Environment Variables**. Cópialas de Replit →
 | `OPENAI_API_KEY` | Que la cámara mire de verdad (Paso 9) |
 | `CRON_SECRET` | **Obligatoria.** Sin ella, los recordatorios y las campañas **no corren** en producción, a propósito: sin clave, cualquiera podría lanzar una campaña a tus clientes. Una cadena aleatoria larga |
 | `NEXT_PUBLIC_SITE_URL` | `https://uberserviciosapp.vercel.app` hasta que tengas dominio |
+| `NEXT_PUBLIC_WHATSAPP`, `NEXT_PUBLIC_CONTACT_PHONE`, `NEXT_PUBLIC_CONTACT_EMAIL` | Cómo te contactan. El WhatsApp, solo números y con el 1 delante (`13475551234`). Lo que dejes vacío no sale en la web |
 | El resto (Stripe, Resend, Twilio, WhatsApp, Meta, `STORAGE_S3_*`, Telegram) | Igual que en Replit, cuando los uses |
 
 - Las que empiezan por `NEXT_PUBLIC_` se graban al publicar: si cambias una,

@@ -2,6 +2,10 @@ import type { Metadata } from 'next';
 import { buildMetadata } from '@/lib/seo';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { faqSchema } from '@/lib/schema';
+import { signingEnabled } from '@/lib/bookings/signing';
+
+// The late fee is only in the answers while customers are signing it.
+export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = buildMetadata({
   title: 'FAQ — Cleaning Services Questions Answered | Klaudy',
@@ -9,11 +13,18 @@ export const metadata: Metadata = buildMetadata({
   path: '/faq',
 });
 
-const faqs = [
+const CANCELLING = {
+  signed:
+    'You can reschedule or cancel free up to 24 hours before your appointment, from the link in your confirmation. With less than 24 hours to go you can move the date once for free; cancelling then, or if we cannot get in, costs half of your quote’s lowest price. You see the exact amount and sign it when you book.',
+  unsigned:
+    'You can reschedule or cancel free up to 24 hours before your appointment, from the link in your confirmation. Please do it as early as you can: somebody has set that time aside for your home.',
+};
+
+const faqs = (signing: boolean) => [
   { q: 'How does Klaudy pricing work?', a: 'Pricing is transparent and upfront, based on your service, number of bedrooms and bathrooms, and home size. You see the exact price before you book — no hidden fees.' },
   { q: 'Are cleaners insured and background-checked?', a: 'Yes. Every Klaudy pro is background-checked, vetted and covered by insurance. Your satisfaction is guaranteed.' },
   { q: 'Do I need to be home during the cleaning?', a: 'No. You can share entry instructions once and we handle the rest. You’ll receive before/after photos.' },
-  { q: 'What is your cancellation policy?', a: 'You can reschedule or cancel free up to 24 hours before your appointment, from the link in your confirmation. With less than 24 hours to go you can move the date once for free; cancelling then, or if we cannot get in, costs half of your quote’s lowest price. You see the exact amount and sign it when you book.' },
+  { q: 'What is your cancellation policy?', a: signing ? CANCELLING.signed : CANCELLING.unsigned },
   { q: 'How do I pay?', a: 'When the job is done we email you an invoice, which you can pay with any major credit or debit card. Nothing is charged when you book.' },
   { q: 'Do you offer recurring cleaning discounts?', a: 'Yes — weekly saves 20%, bi-weekly 15%, and monthly 10% compared to one-time pricing.' },
   { q: 'What areas do you serve?', a: 'We currently serve several Florida metros and are expanding quickly. Check the Areas We Serve page or ask our assistant.' },
@@ -23,9 +34,10 @@ const faqs = [
 ];
 
 export default function FaqPage() {
+  const items = faqs(signingEnabled());
   return (
     <>
-      <JsonLd data={faqSchema(faqs)} />
+      <JsonLd data={faqSchema(items)} />
       <section className="gradient-mesh border-b">
         <div className="container py-16 text-center">
           <span className="eyebrow">FAQ</span>
@@ -36,7 +48,7 @@ export default function FaqPage() {
       <section>
         <div className="container py-16">
           <div className="mx-auto max-w-3xl divide-y">
-            {faqs.map((f) => (
+            {items.map((f) => (
               <details key={f.q} className="group py-5">
                 <summary className="flex cursor-pointer list-none items-center justify-between font-medium">
                   {f.q}

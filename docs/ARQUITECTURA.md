@@ -282,11 +282,13 @@ pasos que obligan a abrir la puerta.
 | Cotización → resultado: lo que dijeron el cliente y el dueño, sin borrar nada | `lib/outcomes/events.ts`, `app/api/quote-events/route.ts`, `app/api/admin/quotes/[id]/outcome/route.ts` |
 | Cotización → resultado: la pregunta al cliente y su enlace firmado | `app/opinion/[id]/page.tsx`, `components/reports/FeedbackForm.tsx`, `lib/reports/link.ts` |
 | Política de cancelación: las reglas (24 h, 50 %, un cambio tardío gratis) y el texto que se firma | `lib/bookings/policy.ts` |
+| Política de cancelación: el interruptor, apagado hasta que un abogado lea el texto | `lib/bookings/signing.ts` (`CANCELLATION_SIGNATURE`) |
 | Firmas y cambios de cada reserva, sin editar nada (fecha, cancelación, «no pudimos entrar», tarjeta, cobro) | `lib/bookings/store.ts`, `BookingSignature` y `BookingChange` en `prisma/schema.prisma` |
-| Firmar, mover, cancelar y cobrar el cargo (tarjeta guardada → factura → pendiente) | `lib/bookings/actions.ts`, `lib/stripe.ts` |
+| Firmar, mover, cancelar (el cliente o el panel) y cobrar el cargo (tarjeta guardada → factura → pendiente, y «en duda» si Stripe no contesta) | `lib/bookings/actions.ts`, `lib/stripe.ts` |
 | La reserva del cliente: su enlace firmado, cambiar la fecha o cancelar | `app/reserva/[ref]/page.tsx`, `components/booking/MyBooking.tsx`, `app/api/reserva/[ref]/*` |
 | La firma en el formulario de reserva | `components/booking/PolicySignature.tsx`, `components/booking/BookingForm.tsx`, `app/api/book/route.ts` |
-| La factura de la reserva: se manda al marcar el trabajo como hecho, una vez, con la promoción restada | `lib/bookings/invoice.ts`, `lib/stripe.ts` (`createInvoiceForBooking`), `app/api/admin/bookings/[ref]/route.ts` |
+| La factura de la reserva: se manda al marcar el trabajo como hecho, una vez, con la promoción restada | `lib/bookings/invoice.ts`, `lib/stripe.ts` (`issueInvoice`), `app/api/admin/bookings/[ref]/route.ts` |
+| Devolver a alguien a la app detrás de un proxy | `lib/http-origin.ts` |
 | Conteo de la nevera abierta: se guarda, no se cobra | `lib/vision/fridge.ts` |
 | Platos: qué es una pieza (la regla para la IA y para quien cuenta a mano) | `lib/vision/tidying.ts` (`DISHES_RULE`), `docs/ANOTACION.md` |
 | «Lo que vi»: lo que reconoció la mirada rápida, con su etiqueta en su sitio, sin precio ni marcas. Solo sale si el modelo sabe situar las cosas (GPT-6.1 Terra sabe; GPT-4o las ponía todas en el centro); la tarjeta del cuarto sale siempre | `lib/vision/tags.ts`, `lib/vision/scout.ts`, `components/capture/GuidedCapture.tsx` (`SeenOverview`) |

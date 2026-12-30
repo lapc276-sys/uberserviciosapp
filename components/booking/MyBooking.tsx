@@ -19,6 +19,11 @@ import { PolicySignature } from '@/components/booking/PolicySignature';
  * costs before it is done, in the words of the policy they signed; the server
  * decides again on its own (lib/bookings/actions.ts), and a cancellation that
  * costs the fee only goes through with the amount this page showed.
+ *
+ * A page can be open since yesterday, still saying "free until". When the
+ * server says no because things changed (409), the page asks for them again
+ * and shows them, with the reason: without that, pressing the button again
+ * sends the same old terms, and it can never go through.
  */
 
 export interface MyBookingData {
@@ -39,7 +44,7 @@ export interface MyBookingData {
   card: { label: string | null } | null;
   cardAvailable: boolean;
   cardReturn: 'saved' | 'failed' | null;
-  fee: { state: 'charged' | 'invoiced' | 'paid' | 'owed' | 'failed'; cents: number | null; invoiceUrl: string | null } | null;
+  fee: { state: 'charged' | 'invoiced' | 'paid' | 'owed' | 'failed' | 'unclear'; cents: number | null; invoiceUrl: string | null } | null;
   freeUntil: { es: string | null; en: string | null };
 }
 
@@ -77,6 +82,7 @@ const COPY = {
     cancelFeeAfterMove: (amount: string) =>
       `Como ya cambiaste la fecha con menos de 24 horas, cancelar tiene un cargo de ${amount}.`,
     cancelFeeNoAmount: 'Cancelar ahora tiene el cargo de la política.',
+    cancelStarted: 'La hora de la limpieza ya pasó: la reserva no se puede cancelar desde aquí. Si pasó algo, escríbenos.',
     tryMove: 'Si el problema es el día, arriba puedes cambiar la fecha una vez sin cargo.',
     cancelButton: 'Cancelar la reserva',
     confirmFree: '¿Cancelar la reserva?',
@@ -90,6 +96,8 @@ const COPY = {
       paid: (a: string) => `Pagaste el cargo de ${a}.`,
       owed: (a: string) => `El cargo es de ${a}. Te contactaremos para cobrarlo.`,
       failed: (a: string) => `El cargo es de ${a}. Te contactaremos para cobrarlo.`,
+      unclear: (a: string) =>
+        `El cargo es de ${a}. Estamos comprobando si se cobró a tu tarjeta; no tienes que pagar nada por ahora.`,
     },
     payInvoice: 'Pagar la factura',
     errors: {
@@ -99,8 +107,10 @@ const COPY = {
       closed: 'Esta reserva ya no se puede cambiar desde aquí.',
       'late-move-used': 'Ya usaste tu cambio sin cargo dentro de las 24 horas.',
       started: 'La hora de la limpieza ya pasó.',
-      'confirm-fee': 'El cargo cambió. Revisa lo que dice y confirma otra vez.',
+      'confirm-fee': 'Lo que cuesta cancelar cambió. Léelo aquí abajo y confirma otra vez.',
+      'confirm-late': 'Ya faltan menos de 24 horas, y eso cambia las condiciones. Léelas aquí abajo y confirma otra vez.',
       'fee-changed': 'La cantidad cambió. Lee la política otra vez y firma.',
+      'signing-off': 'Ya no hace falta firmar nada.',
       name: 'Escribe tu nombre completo para firmar.',
     } as Record<string, string>,
   },
@@ -137,6 +147,7 @@ const COPY = {
     cancelFeeAfterMove: (amount: string) =>
       `Because you changed the date with less than 24 hours to go, cancelling costs ${amount}.`,
     cancelFeeNoAmount: 'Cancelling now costs the fee in the policy.',
+    cancelStarted: 'The cleaning time has passed: the booking cannot be cancelled here. If something went wrong, write to us.',
     tryMove: 'If the day is the problem, you can change the date above once, free of charge.',
     cancelButton: 'Cancel the booking',
     confirmFree: 'Cancel the booking?',
@@ -150,6 +161,8 @@ const COPY = {
       paid: (a: string) => `You paid the fee of ${a}.`,
       owed: (a: string) => `The fee is ${a}. We will contact you to settle it.`,
       failed: (a: string) => `The fee is ${a}. We will contact you to settle it.`,
+      unclear: (a: string) =>
+        `The fee is ${a}. We are checking whether your card was charged; there is nothing to pay for now.`,
     },
     payInvoice: 'Pay the invoice',
     errors: {
@@ -159,8 +172,10 @@ const COPY = {
       closed: 'This booking can no longer be changed here.',
       'late-move-used': 'You already used your free change inside the 24 hours.',
       started: 'The cleaning time has passed.',
-      'confirm-fee': 'The fee changed. Read what it says and confirm again.',
+      'confirm-fee': 'What cancelling costs has changed. Read it below and confirm again.',
+      'confirm-late': 'There are now less than 24 hours to go, and that changes the terms. Read them below and confirm again.',
       'fee-changed': 'The amount changed. Read the policy again and sign.',
+      'signing-off': 'There is nothing to sign any more.',
       name: 'Type your full name to sign.',
     } as Record<string, string>,
   },
@@ -201,6 +216,8 @@ export function MyBooking({ data, initialLang }: { data: MyBookingData; initialL
       });
       const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok) setError(c.errors[String(json.error)] ?? c.errors.generic);
+      // Not what this page says any more: ask again, and show it.
+      if (res.status === 409) router.refresh();
       return { ok: res.ok, data: json };
     } catch {
       setError(c.errors.generic);
@@ -211,8 +228,10 @@ export function MyBooking({ data, initialLang }: { data: MyBookingData; initialL
   }
 
   async function sign() {
-    const { ok } = await post('sign', { name: signName, accepted, fee: data.toSign?.feeCents ?? null });
+    const { ok, data: json } = await post('sign', { name: signName, accepted, fee: data.toSign?.feeCents ?? null });
     if (ok) router.refresh();
+    // Another amount is another text: the tick was for the old one.
+    else if (json.error === 'fee-changed') setAccepted(false);
   }
 
   async function saveCard() {
@@ -222,7 +241,7 @@ export function MyBooking({ data, initialLang }: { data: MyBookingData; initialL
   }
 
   async function move() {
-    const { ok } = await post('move', { date: newDate, time: newTime });
+    const { ok } = await post('move', { date: newDate, time: newTime, late: data.move.kind === 'free' && data.move.late });
     if (ok) {
       setNewDate('');
       setNotice(c.moved);
@@ -417,6 +436,18 @@ export function MyBooking({ data, initialLang }: { data: MyBookingData; initialL
               {data.move.why === 'late-move-used' ? c.moveUsed : data.move.why === 'started' ? c.moveStarted : c.errors.closed}
             </p>
           )}
+        </section>
+      )}
+
+      {/* Too late for this page: somebody is cleaning, or already finished. */}
+      {data.cancel.kind === 'no' && data.cancel.why === 'started' && (
+        <section className="rounded-2xl border bg-white p-5 dark:bg-white/[0.03]" data-testid="cancel">
+          <h2 className="flex items-center gap-2 text-sm font-semibold">
+            <XCircle className="h-4 w-4" /> {c.cancelTitle}
+          </h2>
+          <p className="mt-2 text-sm text-slate-600 dark:text-slate-300" data-testid="cancel-terms">
+            {c.cancelStarted}
+          </p>
         </section>
       )}
 

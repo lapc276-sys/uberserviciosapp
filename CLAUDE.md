@@ -636,6 +636,10 @@ pregunta del dueño: ¿el precio es justo y dónde está el esfuerzo?
   mantenimiento en el baño", "no se vio pelo". En el texto no van adjetivos
   después de una lista de cuartos: "la cocina y el baño" no concuerdan con
   ninguno.
+- **Con un "sí", sale todo lo contado, aunque sea poco.** Se pregunta desde 6
+  platos y 5 cosas, pero un sí se cobra desde la primera: si el conteo final
+  bajaba a 3, se cobraba y el equipo no lo leía. Un sí con conteo 0 va con lo
+  que no se pudo cobrar.
 - **Lo que pidió el cliente es una instrucción, y lo que no, no está en las
   horas.** Esto último se dice: los platos que nadie preguntó, o un "no" a la
   nevera en una limpieza a fondo. Un "sí" que el análisis final no pudo cobrar
@@ -732,6 +736,11 @@ con un cliente descontento también.
 Decisión del dueño (22 dic 2026): "mucha gente cancela a último momento".
 Todo está en `lib/bookings/`.
 
+- **Está apagada hasta que un abogado lea el texto.** La enciende
+  `CANCELLATION_SIGNATURE=on` (`signing.ts`), y ponerla es decir que ya se leyó.
+  - Apagada, nadie firma nada, ninguna página ni el chat hablan de un cargo, y
+    una reserva sin firma se cancela gratis. El panel lo recuerda.
+  - Lo que se firmó con ella encendida sigue valiendo si se apaga.
 - **Las reglas** (`policy.ts`):
   - Hasta 24 horas antes, cancelar o cambiar la fecha es gratis, como la web
     siempre prometió.
@@ -741,10 +750,13 @@ Todo está en `lib/bookings/`.
   - El cargo es **la mitad del precio más bajo de la cotización**, después de
     la promoción y sin impuestos. Las tres cifras (24 h, 50 %, una vez) son del
     dueño.
+  - Pasada la hora de la limpieza, el cliente ya no puede cancelar ni mover
+    desde su enlace (`started`): podía cancelar una limpieza ya hecha.
 - **Después de un cambio tardío, cancelar siempre cuesta el cargo**, aunque
   falten días para la nueva fecha. Si no, mover tarde y cancelar pronto sería
   justo la cancelación tardía gratis que la política existe para evitar. El
-  texto firmado lo dice.
+  texto firmado lo dice. Por eso el cambio tardío solo pasa si la página lo
+  avisó (`lateShown`): una página abierta desde ayer decía "gratis hasta…".
 - **Sin firma no hay cargo.** Una reserva de antes, o hecha por otro camino,
   cancela gratis: nada se cobra con condiciones que nadie aceptó.
 - **Se firma en el formulario** (`/book`), con tres cosas:
@@ -767,16 +779,19 @@ Todo está en `lib/bookings/`.
   factura.
   - El cobro va fuera de sesión y una sola vez por reserva: clave de
     idempotencia `late_fee_<ref>` y el historial.
-  - Tarjeta rechazada o sin tarjeta: factura por la misma cantidad. La línea se
-    crea dentro de la factura: en las versiones recientes de Stripe, una línea
-    suelta se queda fuera.
+  - Tarjeta rechazada o sin tarjeta: factura por la misma cantidad.
+  - **Una respuesta perdida no es un rechazo.** Si Stripe no contesta, la
+    tarjeta pudo cobrarse. Se repite con la misma clave (3 veces), luego se le
+    pregunta qué tiene, y si tampoco, el cargo queda **«en duda»** y no se
+    pide nada más: el dueño lo mira en Stripe. Antes contaba como rechazo,
+    salía una factura, y el cliente podía pagar dos veces.
   - Sin Stripe, el cargo queda «pendiente» en `/admin/bookings`.
 - **Nada se edita** (`BookingChange`): cambios de fecha, cancelación, «no
   pudimos entrar», tarjeta y cobro son filas nuevas, como `QuoteEvent`.
-- **La factura que se manda al reservar se anula al cancelar**
-  (`settleBookingInvoice`). Si nadie la pagó, Stripe deja de reclamarla. Si ya
-  estaba pagada, el panel lo dice y la devolución la decide el dueño: nada se
-  devuelve solo.
+- **La factura de la reserva se anula al cancelar** (`settleBookingInvoice`).
+  Si nadie la pagó, Stripe deja de reclamarla. Si ya estaba pagada, el panel lo
+  dice y la devolución la decide el dueño: nada se devuelve solo. Si Stripe no
+  contesta, queda «sin anular», con su botón.
 - **El cliente cambia o cancela desde su enlace** (`/reserva/<ref>?t=…`). Va
   firmado con su propia clave, como el del informe, y dura 400 días.
   - Antes de cada botón, la página dice qué cuesta.
@@ -788,17 +803,21 @@ Todo está en `lib/bookings/`.
 - **Al cancelar se retiran las ofertas.** Antes, un limpiador podía aceptar una
   reserva cancelada.
   - Al asignado le llega un SMS.
+  - **Cancelar desde el panel es cancelar** (`setStatusByOwner`): hace lo
+    mismo, nunca cobra el cargo, y pregunta antes. Era solo una palabra en una
+    columna: el limpiador iba, y la factura seguía viva. Volver a abrirla avisa
+    al asignado. **Al cliente no se le avisa**, y el panel lo dice.
   - Si cambia la fecha, el trabajo sigue siendo suyo; si no le va, avisa.
     **Por decidir:** si debería volver solo al marketplace.
 - **El primer recordatorio llega dos días antes** (`remind48Sent`), a la misma
   hora del día que la limpieza, y dice hasta cuándo es gratis. Uno que llegara
-  justo al cerrarse la ventana parecería una trampa.
+  justo al cerrarse la ventana parecería una trampa. Después de un cambio
+  tardío no lo dice, porque ya no es verdad.
 - **Mismo precio, mismo cargo.** No sale de quién es el cliente: ni historial
   ni barrio.
 - **El chat la sabe** (`buildSystemPrompt`). Preguntado "¿me cobran si cancelo
   mi cita de mañana?", contestaba "no cobramos por cancelar". Hay test.
-- **No es consejo legal.** Antes de que lo firme un cliente de verdad, un
-  abogado lee el texto. En NY, un cargo de cancelación tiene que ser una
+- **No es consejo legal.** En NY, un cargo de cancelación tiene que ser una
   compensación razonable, no un castigo. Y se llama "cargo", no "recargo": los
   recargos de tarjeta tienen su propia ley.
 - De paso: el paso de contacto de `/book` se salía de la pantalla en casi
@@ -817,16 +836,24 @@ no entra en la factura.
   (`lib/bookings/invoice.ts`), en el mismo sitio que el pago al limpiador.
 - **Una vez por reserva.** Si ya existe, no se crea otra, y cada llamada a
   Stripe lleva una clave de idempotencia de la reserva.
-- **Primero la factura, después su línea dentro de ella**, y al final se
-  finaliza. Hay un test, y quitar `invoice` de la línea lo hace fallar.
+- **Primero la factura, después su línea dentro de ella**, luego se finaliza y
+  al final **se manda** (`/send`). Una factura hecha por la API no avanza sola:
+  sin `/send`, Stripe no le escribe a nadie, y el cliente nunca la recibía.
+  Hay un test de cada paso.
+- **Se le pregunta a Stripe qué es la factura**; lo anotado no basta. Una vieja
+  salió en $0, y a esas Stripe las llama «pagadas». Una anulada o en $0 se
+  cambia por otra nueva, con otra clave: con la vieja, Stripe devuelve la vieja.
+- **DRAFT es "el cliente no la tiene"**: sin Stripe, a medias, o hecha y sin
+  correo. SENT solo se escribe cuando Stripe aceptó mandarla. El panel dice en
+  qué quedó, con «Mandar la factura» o, si se canceló, «Anular la factura».
+- **Con una clave de prueba, Stripe no manda correos**, aunque conteste que sí.
+  El panel lo dice. Que el correo llega solo se ve con la clave real.
 - **La cantidad es la de antes** (el punto medio de la cotización) **menos la
   promoción** que vio el cliente. Antes no la restaba.
 - **La tarjeta guardada al reservar no se usa para esto**: el cliente la
   autorizó solo para el cargo por cancelación tardía.
 - Las facturas de reservas anteriores se siguen anulando al cancelar
   (`settleBookingInvoice`).
-- La envía Stripe por correo, según la configuración de facturas de la cuenta.
-  Hay que comprobarlo con una reserva de prueba en modo test.
 - **Por decidir:** el impuesto. El formulario enseña el precio con el impuesto
   incluido, y la factura cobra el punto medio sin impuesto, como antes.
 
@@ -1070,6 +1097,8 @@ deporte, con carga externa y carga interna (`docs/APRENDIZAJE.md` §5c).
   sus pasos desde el mismo punto, y la cocina y el horno se quedaban cada uno
   con la misma caminata. Ahora van en cola, y cada orden de voz se decide al
   llegar su turno, con el cuarto que el servidor acaba de confirmar.
+- **Apagar manos libres a mitad borra la cuenta del trabajo.** El total sale
+  vacío: medio conteo parecería el trabajo entero.
 - **"¿Qué tan duro fue hoy?", 1–10, en *Me voy*.** Es opcional, como "¿cómo
   llegas?", y vale para cualquier modo. Es la mitad interna. La pantalla dice
   que no cambia ningún precio.
@@ -1321,7 +1350,16 @@ eso esta prueba va primero.
 - **Todo se integra apagado.** Sin clave de API, cada integración no hace nada
   en vez de fallar. Mantenlo así.
 - **Prisma o memoria.** `isDbConfigured` decide. Sin `DATABASE_URL` la app
-  funciona pero **no persiste nada**.
+  funciona pero **no persiste nada**. La memoria devuelve **copias**, como la
+  base de datos: con el objeto vivo, cambiar la fecha borraba la anterior.
+- **Ningún texto enseña un dato vacío.** Teléfono, correo y WhatsApp empiezan
+  vacíos (`NEXT_PUBLIC_CONTACT_PHONE`, `NEXT_PUBLIC_CONTACT_EMAIL`,
+  `NEXT_PUBLIC_WHATSAPP`), y el SMS de cada reserva acababa en «call null».
+  Para decir cómo contactar: `reachUs()` (`lib/contact.ts`).
+- **Para devolver a alguien a la app, `requestOrigin(req)`**
+  (`lib/http-origin.ts`), nunca `new URL(req.url).origin`. Detrás de un proxy
+  (Replit) ese es `0.0.0.0:3000`, y ahí caía quien volvía de guardar su tarjeta
+  o abría su enlace de acceso.
 - Usa `node_modules/.bin/prisma`, **no** `npx prisma` — npx se trae Prisma 7 y
   se lleva por delante `node_modules`.
 - **Nada de líneas de coautoría en los commits.** El dueño las quitó a
@@ -1412,16 +1450,28 @@ resumen, y que dos órdenes dichas seguidas con mala señal no cuentan los
 mismos pasos dos veces.
 
 `cancellation.spec.ts` recorre la política de cancelación en el navegador:
-- `/book` no confirma sin el texto firmado (nombre y casilla), y el texto
-  cambia de idioma;
+- `/book` no confirma sin el texto firmado (nombre y casilla), el texto cambia
+  de idioma, y cambiar la hora borra la casilla: era para el texto de antes;
 - el enlace de la confirmación abre la reserva del cliente, que dice qué cuesta
   cada cosa antes del botón;
 - cambiar la fecha y cancelar funcionan;
-- un carácter cambiado en el enlace es 404.
+- una página abierta desde antes se pone al día cuando el servidor dice que no;
+- un carácter cambiado en el enlace es 404;
+- con la firma apagada, nadie firma y ninguna página habla de un cargo;
+- en el panel (con el login de admin), qué pasó con la factura, y que cancelar
+  allí cancela para todos.
+
+Usa **dos servidores**, porque el interruptor es del servidor: el de siempre
+(3000) y otro con `CANCELLATION_SIGNATURE=on` (3001, o `SIGNED_BASE_URL`).
+Playwright arranca los dos.
 
 Las reglas y el dinero (cargo tardío, una sola vez, tarjeta rechazada →
-factura, «no pudimos entrar») están en `tests/cancellation.test.ts`, con Stripe
-falso.
+factura, «no pudimos entrar») están en `tests/cancellation.test.ts`, y la
+factura del trabajo en `tests/booking-invoice.test.ts`. Los dos usan el Stripe
+falso de `tests/helpers/stripe.ts`, que **guarda estado**: una línea hecha
+fuera de la factura no aparece en ella, una clave repetida devuelve la primera
+respuesta, y una respuesta se puede perder después de cobrar. Un falso que
+contesta 200 a todo no ve ninguno de esos fallos.
 
 `outcomes.spec.ts`, con el mismo login, recorre el tablero de resultados:
 - tocar «Book this clean» bajo un precio llega como «Quiso agendar», no como
