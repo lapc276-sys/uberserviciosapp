@@ -233,11 +233,13 @@ test('stopped halfway, the next try finishes that invoice instead of starting an
   }
 });
 
-test('an error of Stripe’s own, which it repeats for a day, does not hold the invoice back until tomorrow', async () => {
+test('an error, which Stripe repeats for a day, does not hold the invoice back until tomorrow', async () => {
+  const asks = { status: 400, json: { error: { message: 'Add a business name before finalizing invoices' } } };
   for (const step of ['/customers', '/invoices', '/invoiceitems', '/finalize', '/send']) {
-    // It did nothing, or it did it all the same: Stripe says it can be either.
-    for (const fault of [BROKEN, 'broken'] as const) {
-      const name = `${step} ${fault === 'broken' ? 'done' : 'not done'}`;
+    // Stripe failed without doing it, or having done it: it says it can be
+    // either. Or it wanted something first, and the owner has done it since.
+    for (const [what, fault] of [['not done', BROKEN], ['done', 'broken'], ['refused', asks]] as const) {
+      const name = `${step} ${what}`;
       const b = await booking();
       let first = true;
       const stripe = new FakeStripe((call) => {

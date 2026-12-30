@@ -227,11 +227,13 @@ test.describe('with the signature off, which is how it starts', () => {
     test.setTimeout(120_000);
     const done = await makeBooking(page.request);
     const off = await makeBooking(page.request);
+    const gone = await makeBooking(page.request);
     expect((await page.request.post('/api/auth/login', { data: login! })).status()).toBe(200);
 
     await page.goto('/admin/bookings', { waitUntil: 'networkidle' });
     await expect(page.getByTestId('signing-off')).toContainText('CANCELLATION_SIGNATURE=on');
     const row = (ref: string) => page.locator('tr', { hasText: ref });
+    const patch = (ref: string, data: object) => page.request.patch(`/api/admin/bookings/${ref}`, { data });
 
     // Done, with no Stripe here: it is written down, and the owner is told it
     // is theirs to collect. It used to say nothing at all.
@@ -242,9 +244,19 @@ test.describe('with the signature off, which is how it starts', () => {
     await invoice.getByRole('button', { name: 'Mandar la factura' }).click();
     await expect(invoice.getByRole('status')).toContainText('cóbrala a mano');
 
-    // Somebody has the job.
+    // Somebody has the job. From a page that does not know it yet, it is not
+    // given to somebody else as well.
     await row(off.ref).getByRole('button', { name: 'Assign' }).click();
     await expect(row(off.ref).getByRole('button', { name: 'Assign' })).toHaveCount(0);
+    expect((await patch(off.ref, { action: 'force-assign' })).status()).toBe(409);
+
+    // The customer cancelled while this page was open. Offered again, the
+    // cleaners would be texted a job that is not going to happen.
+    const t = new URL(gone.link, 'http://localhost').searchParams.get('t');
+    expect((await page.request.post(`/api/reserva/${gone.ref}/cancel`, { data: { t } })).status()).toBe(200);
+    await row(gone.ref).getByRole('button', { name: 'Re-offer' }).click();
+    await expect(page.getByTestId(`invoice-${gone.ref}`).getByRole('status')).toContainText('ya no busca a nadie');
+    await expect(row(gone.ref).getByRole('button', { name: /Re-offer|Assign/ })).toHaveCount(0);
 
     // Cancelling asks first, and says who will not hear about it.
     const asked: string[] = [];
@@ -268,7 +280,6 @@ test.describe('with the signature off, which is how it starts', () => {
     await expect(page.getByTestId(`invoice-${off.ref}`).getByRole('status')).toHaveText(/^A \S.+ no se le mandó ningún SMS: avísale tú\./);
 
     // What the route will not do, whatever the page asks.
-    const patch = (ref: string, data: object) => page.request.patch(`/api/admin/bookings/${ref}`, { data });
     expect((await patch(off.ref, { action: 'send-invoice' })).status()).toBe(409);
     expect((await patch(done.ref, { action: 'void-invoice' })).status()).toBe(409);
     expect((await patch('HMG-NOBODY', { status: 'CANCELED' })).status()).toBe(404);

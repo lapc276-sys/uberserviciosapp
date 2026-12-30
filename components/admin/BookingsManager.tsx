@@ -120,6 +120,18 @@ function invoiceNote(inv: AfterServiceInvoice): { text: string; link?: string; r
   }
 }
 
+/** Who had the job comes from the server: somebody may have claimed it after this page was opened. */
+function proNote({ name, told }: ProNotice): string {
+  const who = name ?? 'quien tenía el trabajo';
+  return told ? `Le mandamos un SMS a ${who}.` : `A ${who} no se le mandó ningún SMS: avísale tú.`;
+}
+
+/** Why the server said no, when it is not "try again". */
+const REFUSED: Record<string, string> = {
+  stripe: 'Stripe no la anuló. Prueba otra vez.',
+  'not-open': 'Esta reserva ya no busca a nadie: alguien la tomó, o está cancelada o terminada.',
+};
+
 const STATUSES = ['PENDING', 'SCHEDULED', 'IN_PROGRESS', 'COMPLETED', 'CANCELED'];
 
 const STATUS_STYLES: Record<string, string> = {
@@ -138,7 +150,7 @@ export function BookingsManager({ bookings }: { bookings: Booking[] }) {
   /** What the last click on a booking came to, beside the button that did it. */
   const [note, setNote] = useState<{ ref: string; at: 'policy' | 'status'; text: string; link?: string; retry?: boolean } | null>(null);
 
-  async function patch({ ref, proName }: Booking, body: object) {
+  async function patch({ ref }: Booking, body: object) {
     setBusy(ref);
     setNote(null);
     try {
@@ -150,17 +162,15 @@ export function BookingsManager({ bookings }: { bookings: Booking[] }) {
       const data = (await res.json().catch(() => ({}))) as {
         invoice?: AfterServiceInvoice;
         fee?: FeeCheck;
-        pro?: ProNotice;
+        pro?: ProNotice | null;
         error?: string;
       };
-      if (!res.ok) {
-        setNote({ ref, at: 'status', text: data.error === 'stripe' ? 'Stripe no la anuló. Prueba otra vez.' : 'No se pudo guardar. Prueba otra vez.' });
-      } else if (data.invoice) setNote({ ref, at: 'status', ...invoiceNote(data.invoice) });
+      if (!res.ok) setNote({ ref, at: 'status', text: REFUSED[data.error ?? ''] ?? 'No se pudo guardar. Prueba otra vez.' });
+      else if (data.invoice) setNote({ ref, at: 'status', ...invoiceNote(data.invoice) });
       else if (data.fee) setNote({ ref, at: 'policy', text: FEE_CHECK[data.fee] });
       // Said after it happened, not promised before: no phone on file or SMS
       // not set up look the same from here until somebody turns up at the door.
-      else if (data.pro === 'told') setNote({ ref, at: 'status', text: `Le mandamos un SMS a ${proName}.` });
-      else if (data.pro === 'not-told') setNote({ ref, at: 'status', text: `A ${proName} no se le mandó ningún SMS: avísale tú.` });
+      else if (data.pro) setNote({ ref, at: 'status', text: proNote(data.pro) });
     } catch {
       setNote({ ref, at: 'status', text: NO_ANSWER });
     }
@@ -245,8 +255,8 @@ export function BookingsManager({ bookings }: { bookings: Booking[] }) {
               <td className="p-4">{b.date}<span className="block text-xs text-slate-400">{b.time}</span></td>
               <td className="p-4 font-medium">{b.quoteLow ? `${formatCurrency(b.quoteLow)}+` : '—'}</td>
               <td className="p-4">
-                {b.proName ? (
-                  <span>{b.proName}</span>
+                {b.proName || (b.status !== 'PENDING' && b.status !== 'SCHEDULED') ? (
+                  <span>{b.proName ?? '—'}</span>
                 ) : (
                   <div className="flex flex-col gap-1">
                     <span className="text-xs text-amber-600 dark:text-amber-400">Unclaimed</span>

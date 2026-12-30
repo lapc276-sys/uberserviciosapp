@@ -795,6 +795,9 @@ Todo está en `lib/bookings/`.
     - **Busca con la tarjeta que había al cancelar**, no con la última. Una
       guardada un día después es de otro cliente de Stripe, al que no se le
       cobró nada, y «no se cobró» llevaría a cobrar otra vez.
+    - **Un rechazo de otra cancelación no contesta por esta** (`refusedBefore`):
+      con él saldría una factura mientras el cobro nuevo puede entrar. Por eso
+      cada rechazo se anota con su intento. Un cobro que entró cuenta siempre.
     - Sin tarjeta, mira la factura del cargo, que se anota (`fee_drafted`)
       antes de que pueda llegarle a nadie.
   - Sin Stripe, el cargo queda «pendiente» en `/admin/bookings`.
@@ -831,6 +834,9 @@ Todo está en `lib/bookings/`.
   - Reabrirla no devuelve las ofertas. «Re-offer» las abre otra vez, también a
     quien dijo que no: se les escribe que el trabajo es suyo si lo quieren, y el
     enlace les decía que no era para ellos.
+  - «Re-offer» y «Assign» solo valen mientras la reserva busca a alguien
+    (`needsPro`), y lo mira el servidor: la página del dueño puede llevar una
+    hora abierta. Ofrecían una reserva cancelada, o se la daban a otro.
   - Si cambia la fecha, el trabajo sigue siendo suyo; si no le va, avisa.
     **Por decidir:** si debería volver solo al marketplace.
 - **El primer recordatorio llega dos días antes** (`remind48Sent`), a la misma
@@ -860,9 +866,10 @@ no entra en la factura.
   (`lib/bookings/invoice.ts`), en el mismo sitio que el pago al limpiador.
 - **Una vez por reserva.** Si ya existe, no se crea otra, y cada llamada a
   Stripe lleva una clave de idempotencia de la reserva.
-  - **Stripe repite un día su primera respuesta a cada clave, también un error
-    suyo**, y «Mandar la factura» fallaba hasta mañana. Cuando avisa de que está
-    repitiendo (`Idempotent-Replayed`), se pide otra vez con otra clave
+  - **Stripe repite un día su primera respuesta a cada clave, también un
+    error**, y «Mandar la factura» fallaba hasta mañana: por un fallo suyo, o por
+    algo que el dueño ya arregló allí. Cuando avisa de que está repitiendo un
+    error (`Idempotent-Replayed`), se pide otra vez con otra clave
     (`invoiceStep`), siempre después de leer cómo quedó la factura. Eso puede
     crear otro cliente de Stripe, así que la clave de la factura lo nombra.
   - **Nunca en el cobro a la tarjeta ni en el pago a quien limpia**: ahí otra

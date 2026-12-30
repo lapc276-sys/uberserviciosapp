@@ -1253,7 +1253,7 @@ model BookingChange {
   /** Booking.ref. */
   bookingRef     String
   /**
-   * move | cancel | reopen | no_show | card_saved | fee_charged | fee_invoiced |
+   * move | cancel | reopen | no_show | card_saved | fee_charged | fee_drafted | fee_invoiced |
    * fee_failed | fee_unclear | fee_owed | fee_paid | invoice_voided | refund_due
    */
   kind           String

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { z } from 'zod';
 import { SESSION_COOKIE, verifySessionToken, can } from '@/lib/auth';
-import { getBookingByRef } from '@/lib/data';
+import { getBookingByRef, needsPro } from '@/lib/data';
 import { forceAssign, offerJob } from '@/lib/dispatch';
 import type { ProNotice } from '@/lib/bookings/actions';
 import type { AfterServiceInvoice } from '@/lib/bookings/invoice';
@@ -40,7 +40,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ ref: s
 
   let payout: { paid: boolean; amount: number; reason?: string } | undefined;
   let invoice: AfterServiceInvoice | undefined;
-  let pro: ProNotice = null;
+  let pro: ProNotice | null = null;
 
   if (parsed.data.status) {
     const { setStatusByOwner } = await import('@/lib/bookings/actions');
@@ -75,6 +75,10 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ ref: s
     const { checkUnclearFee } = await import('@/lib/bookings/actions');
     return NextResponse.json({ ok: true, fee: await checkUnclearFee(ref) });
   } else if (parsed.data.action) {
+    // By what the booking is now, and not by the page the owner has open.
+    // Cancelled since, its withdrawn offers would open again; claimed since,
+    // two people would turn up at the door.
+    if (!needsPro(booking)) return NextResponse.json({ error: 'not-open' }, { status: 409 });
     const dispatchInput = {
       ref,
       serviceSlug: booking.serviceSlug,

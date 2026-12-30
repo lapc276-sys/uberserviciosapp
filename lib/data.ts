@@ -555,6 +555,11 @@ export async function proLoadOn(date: string): Promise<Record<string, number>> {
   return load;
 }
 
+/** Whether a booking still needs somebody: not cancelled, begun or done, and not claimed. */
+export function needsPro(b: Pick<BookingRecord, 'status' | 'proId'>): boolean {
+  return OFFERABLE.includes(b.status) && !b.proId;
+}
+
 /** Records offers sent to a shortlist of pros for a booking. */
 export async function createJobOffers(ref: string, proIds: string[]): Promise<void> {
   if (!isDbConfigured || !prisma) {

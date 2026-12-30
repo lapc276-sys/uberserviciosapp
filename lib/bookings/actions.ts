@@ -302,6 +302,7 @@ async function collectLateFee(
       paymentMethodId: card.paymentMethodId,
       amountCents: cents,
       description,
+      refusedBefore: refusedTries(changes),
     })) ?? { status: 'refused' as const, reason: 'Stripe is not configured' };
     if (charge.status === 'charged') {
       await addBookingChange({
@@ -321,6 +322,7 @@ async function collectLateFee(
       by: 'system',
       feeCents: cents,
       stripeCustomer: card.customerId,
+      stripeRef: charge.status === 'refused' ? charge.id : undefined,
       detail: `card: ${charge.reason}`,
     });
     if (charge.status === 'unknown') return { cents, state: 'unclear' };
@@ -377,6 +379,11 @@ const FEE_FOUND: Record<FeeRow['kind'], FeeCheck> = {
   fee_failed: 'not-charged',
 };
 
+/** The tries Stripe refused in earlier cancellations of this booking. They say nothing about a later one. */
+function refusedTries(changes: ChangeRecord[]): string[] {
+  return changes.flatMap((c) => (c.kind === 'fee_failed' && c.stripeRef ? [c.stripeRef] : []));
+}
+
 /** What Stripe has for the fee this row left in doubt, as the row that settles it. Null when it has nothing. */
 async function feeInStripe(ref: string, doubt: ChangeRecord, changes: ChangeRecord[]): Promise<FeeRow | null> {
   if (doubt.kind === 'fee_drafted') {
@@ -390,9 +397,9 @@ async function feeInStripe(ref: string, doubt: ChangeRecord, changes: ChangeReco
   // Stripe customer, who was never charged.
   const card = savedCard(changes.slice(0, changes.indexOf(doubt)));
   const stripeCustomer = doubt.stripeCustomer ?? card?.customerId;
-  const charge = stripeCustomer ? await findLateFee(ref, stripeCustomer) : null;
+  const charge = stripeCustomer ? await findLateFee(ref, stripeCustomer, refusedTries(changes)) : null;
   if (charge?.status === 'charged') return { kind: 'fee_charged', stripeCustomer, stripeRef: charge.id, detail: card?.label };
-  if (charge?.status === 'refused') return { kind: 'fee_failed', stripeCustomer, detail: `card: ${charge.reason}` };
+  if (charge?.status === 'refused') return { kind: 'fee_failed', stripeCustomer, stripeRef: charge.id, detail: `card: ${charge.reason}` };
   return null;
 }
 
@@ -617,8 +624,11 @@ export async function cancelBooking(
 /** How long after its start a job can still have somebody late for it, or inside. */
 const PRO_MAY_BE_THERE_HOURS = 4;
 
-/** Whether whoever had the job knows. Null when there is nobody to tell. */
-export type ProNotice = 'told' | 'not-told' | null;
+/** Whether whoever had the job knows, and who that is. */
+export interface ProNotice {
+  name: string | null;
+  told: boolean;
+}
 
 /**
  * The owner sets a booking's status from the panel. Two of them are more than
@@ -632,9 +642,9 @@ export type ProNotice = 'told' | 'not-told' | null;
  *   - Back from CANCELED, whoever was told not to go is told it is on again.
  *
  * Answers whether they really were told, for the panel to say who has to be
- * called.
+ * called. Null when there is nobody to tell.
  */
-export async function setStatusByOwner(booking: BookingRecord, status: BookingState, now = new Date()): Promise<ProNotice> {
+export async function setStatusByOwner(booking: BookingRecord, status: BookingState, now = new Date()): Promise<ProNotice | null> {
   const { ref } = booking;
   if (booking.status === status) return null;
   await updateBookingStatus(ref, status);
@@ -654,14 +664,14 @@ export async function setStatusByOwner(booking: BookingRecord, status: BookingSt
     }),
   );
 
-  let pro: ProNotice = null;
+  let pro: ProNotice | null = null;
   const over = booking.status === 'COMPLETED' || (hours !== null && hours <= -PRO_MAY_BE_THERE_HOURS);
   if (booking.proId && !over) {
     const { notifyAssignedPro } = await import('../dispatch');
     const told = await attempt(ref, 'pro notice', () =>
       notifyAssignedPro(booking, reopened ? { kind: 'reopened' } : { kind: 'canceled', by: 'owner' }),
     );
-    pro = told ? 'told' : 'not-told';
+    pro = { name: booking.proName, told: Boolean(told) };
   }
   if (!reopened) await settleBookingInvoice(ref);
   return pro;

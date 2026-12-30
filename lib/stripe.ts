@@ -67,10 +67,11 @@ async function stripe(path: string, params: Record<string, string>, idempotencyK
 /**
  * The same, for what is done to an invoice, where asking twice does no harm.
  *
- * Stripe keeps the first answer to a key for a day, and an error of its own
- * is an answer: a retry gets that old error back, and «Mandar la factura»
- * would fail until tomorrow. It marks a repeated answer with a header, so then
- * the request goes again under another key. The caller has just read what the
+ * Stripe keeps the first answer to a key for a day, and an error is an
+ * answer: one of its own, or "add a business name first" after the owner has
+ * added it. A retry gets that old error back, and «Mandar la factura» would
+ * fail until tomorrow. It marks a repeated answer with a header, so then the
+ * request goes again under another key. The caller has just read what the
  * invoice is, so whatever the failed request did do is not done again. By the
  * minute: a double click is still one request.
  *
@@ -79,7 +80,7 @@ async function stripe(path: string, params: Record<string, string>, idempotencyK
  */
 async function invoiceStep(path: string, params: Record<string, string>, idempotencyKey: string): Promise<any> {
   const res = await post(path, params, idempotencyKey);
-  if (res.status < 500 || res.headers.get('idempotent-replayed') !== 'true') return read(path, res);
+  if (res.ok || res.headers.get('idempotent-replayed') !== 'true') return read(path, res);
   return read(path, await post(path, params, `${idempotencyKey}_${Math.floor(Date.now() / 60_000)}`));
 }
 
@@ -335,8 +336,8 @@ export async function cardFromSetupSession(sessionId: string): Promise<SavedCard
 
 export type ChargeResult =
   | { status: 'charged'; id: string }
-  /** The card or the request was refused: nothing was charged. */
-  | { status: 'refused'; reason: string }
+  /** The card or the request was refused: nothing was charged. `id`: the try, when Stripe kept one. */
+  | { status: 'refused'; reason: string; id?: string }
   /** The answer was lost and Stripe could not settle it: the card may have been charged. */
   | { status: 'unknown'; reason: string };
 
@@ -362,6 +363,8 @@ export async function chargeLateFee(p: {
   paymentMethodId: string;
   amountCents: number;
   description: string;
+  /** As in findLateFee. */
+  refusedBefore?: string[];
 }): Promise<ChargeResult | null> {
   if (!stripeEnabled()) return null;
   let lost = 'no answer';
@@ -401,10 +404,15 @@ export async function chargeLateFee(p: {
     // invoice on top of a charge that may still go through.
     if (status < 300 && (data?.status === 'succeeded' || data?.status === 'processing')) return { status: 'charged', id: data.id };
     const err = data?.error;
-    return { status: 'refused', reason: String(err?.decline_code || err?.code || data?.status || `http_${status}`) };
+    const id = err?.payment_intent?.id ?? data?.id;
+    return {
+      status: 'refused',
+      reason: String(err?.decline_code || err?.code || data?.status || `http_${status}`),
+      ...(typeof id === 'string' ? { id } : {}),
+    };
   }
   try {
-    const found = await findLateFee(p.ref, p.customerId);
+    const found = await findLateFee(p.ref, p.customerId, p.refusedBefore);
     if (found) return found;
   } catch (err) {
     console.error('[stripe] late fee: could not look it up', p.ref, err);
@@ -415,16 +423,22 @@ export async function chargeLateFee(p: {
 /**
  * The late fee as Stripe has it, or null when it has none or has not decided.
  * The customer's list and not a search: a search can be a minute behind.
+ *
+ * `refusedBefore`: tries already known to be refused. A booking reopened and
+ * cancelled late again has the old one there, and taken as the answer to the
+ * new charge it would send an invoice while that charge may still go through.
  */
-export async function findLateFee(ref: string, customerId: string): Promise<ChargeResult | null> {
+export async function findLateFee(ref: string, customerId: string, refusedBefore: string[] = []): Promise<ChargeResult | null> {
   const list = await stripeGet('/payment_intents', { customer: customerId, limit: '100' });
   const intents: any[] = Array.isArray(list?.data) ? list.data : [];
-  const mine = intents.find((i) => i?.metadata?.kind === 'late_fee' && i?.metadata?.ref === ref);
-  if (!mine) return null;
-  if (mine.status === 'succeeded' || mine.status === 'processing') return { status: 'charged', id: mine.id };
-  if (mine.status === 'requires_payment_method' || mine.status === 'canceled') {
-    const err = mine.last_payment_error;
-    return { status: 'refused', reason: String(err?.decline_code || err?.code || mine.status) };
+  const mine = intents.filter((i) => i?.metadata?.kind === 'late_fee' && i?.metadata?.ref === ref);
+  const charged = mine.find((i) => i.status === 'succeeded' || i.status === 'processing');
+  if (charged) return { status: 'charged', id: charged.id };
+  // Newest first, as Stripe lists them.
+  const last = mine.find((i) => !refusedBefore.includes(i.id));
+  if (last?.status === 'requires_payment_method' || last?.status === 'canceled') {
+    const err = last.last_payment_error;
+    return { status: 'refused', reason: String(err?.decline_code || err?.code || last.status), id: last.id };
   }
   return null;
 }

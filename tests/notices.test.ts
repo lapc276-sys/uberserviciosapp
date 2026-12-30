@@ -98,20 +98,20 @@ test('the panel hears whether whoever had the job was really told', async () => 
 
   const ahead = await book(48);
   const told = await sending(() => setStatusByOwner(ahead, 'CANCELED'));
-  assert.equal(told.answer, 'told');
+  assert.deepEqual(told.answer, { name: 'Maria G.', told: true });
   assert.deepEqual(told.texts.map((t) => t.to), ['+15550101001']);
   assert.match(told.texts[0].body, /Cancelled — .*You don't need to go\./);
   const on = await sending(async () => setStatusByOwner((await getBookingByRef(ahead.ref))!, 'SCHEDULED'));
-  assert.equal(on.answer, 'told');
+  assert.equal(on.answer?.told, true);
   assert.match(on.texts[0].body, /Back on — /);
 
   // Twilio says no: somebody has to call.
   const refused = await sending(async () => setStatusByOwner(await book(48), 'CANCELED'), { twilio: 400 });
-  assert.equal(refused.answer, 'not-told');
+  assert.deepEqual(refused.answer, { name: 'Maria G.', told: false });
 
   // Running late for it, or already inside: it is still their news.
   const late = await sending(async () => setStatusByOwner(await book(-1), 'CANCELED'));
-  assert.deepEqual([late.answer, late.texts.length], ['told', 1]);
+  assert.deepEqual([late.answer?.told, late.texts.length], [true, 1]);
 
   // Over, or nobody had it: nobody to tell, and nothing to say about it.
   for (const booking of [await book(-5), await book(48, null), { ...(await book(-1)), status: 'COMPLETED' as const }]) {
@@ -138,7 +138,7 @@ test('a row that cannot be written stops neither the text nor the invoice', asyn
   // The booking says cancelled, so pressing it again does nothing: whatever did
   // not happen now would never happen.
   assert.equal((await getBookingByRef(booking.ref))?.status, 'CANCELED');
-  assert.deepEqual([answer, texts.length], ['told', 1]);
+  assert.deepEqual([answer?.told, texts.length], [true, 1]);
   assert.equal(stripe.invoices.get('in_open')?.status, 'void');
   assert.equal((await getBookingInvoice(booking.ref))?.status, 'VOID');
   assert.deepEqual((await changesFor(booking.ref)).map((c) => c.kind), ['invoice_voided'], 'the row that failed is the one missing');

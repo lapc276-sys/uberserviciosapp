@@ -25,9 +25,10 @@ interface Answer {
 /**
  * What goes wrong with a call. `down`: Stripe never hears it. `lost`: Stripe
  * does it, and the answer never arrives. `broken`: Stripe does it, and says it
- * failed. An answer: Stripe says that instead of doing it.
+ * failed. `declined`: the bank says no to a charge, and Stripe keeps the try.
+ * An answer: Stripe says that instead of doing it.
  */
-export type Fault = 'down' | 'lost' | 'broken' | Answer;
+export type Fault = 'down' | 'lost' | 'broken' | 'declined' | Answer;
 
 /** Stripe failing on its side. It gives a repeated key this same answer for a day. */
 export const BROKEN: Answer = { status: 500, json: { error: { message: 'Something went wrong on our end' } } };
@@ -117,7 +118,7 @@ export class FakeStripe {
     const request = `${call.path}?${call.body}`;
     const before = call.key ? this.answered.get(call.key) : undefined;
     if (before) return before.request === request ? { ...before, replayed: true } : no(400, 'Keys for idempotent requests can only be used with the same parameters');
-    const done = typeof fault === 'object' ? fault : this.act(call);
+    const done = typeof fault === 'object' ? fault : fault === 'declined' ? this.decline(call) : this.act(call);
     const answer = fault === 'broken' ? BROKEN : done;
     if (call.key && answer.status !== 409 && answer.status !== 429) this.answered.set(call.key, { ...answer, request });
     return answer;
@@ -127,6 +128,24 @@ export class FakeStripe {
     return `${kind}_${++this.made}`;
   }
 
+  private charge(body: URLSearchParams, status: string): FakeIntent {
+    const intent: FakeIntent = {
+      id: this.id('pi'),
+      status,
+      amount: Number(body.get('amount')),
+      customer: body.get('customer'),
+      metadata: { ref: body.get('metadata[ref]'), kind: body.get('metadata[kind]') },
+    };
+    this.intents.push(intent);
+    return intent;
+  }
+
+  private decline({ body }: StripeCall): Answer {
+    const why = { code: 'card_declined', decline_code: 'insufficient_funds' };
+    const intent = Object.assign(this.charge(body, 'requires_payment_method'), { last_payment_error: why });
+    return { status: 402, json: { error: { ...why, payment_intent: intent } } };
+  }
+
   private act({ method, path, body, query }: StripeCall): Answer {
     const ok = (json: object): Answer => ({ status: 200, json: { livemode: this.livemode, ...json } });
     if (method === 'POST' && path === '/customers') return ok({ id: this.id('cus') });
@@ -134,17 +153,7 @@ export class FakeStripe {
       const id = this.id('cs');
       return ok({ id, url: `https://checkout.stripe.com/c/${id}` });
     }
-    if (method === 'POST' && path === '/payment_intents') {
-      const intent: FakeIntent = {
-        id: this.id('pi'),
-        status: 'succeeded',
-        amount: Number(body.get('amount')),
-        customer: body.get('customer'),
-        metadata: { ref: body.get('metadata[ref]'), kind: body.get('metadata[kind]') },
-      };
-      this.intents.push(intent);
-      return ok(intent);
-    }
+    if (method === 'POST' && path === '/payment_intents') return ok(this.charge(body, 'succeeded'));
     if (method === 'GET' && path === '/payment_intents') {
       return ok({ data: this.intents.filter((i) => i.customer === query.get('customer')).reverse() });
     }
