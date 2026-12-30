@@ -18,6 +18,7 @@ import {
   createCardSetupSession,
   findLateFee,
   invoiceLateFee,
+  readInvoice,
   stripeEnabled,
   withdrawInvoice,
   type SavedCardInfo,
@@ -49,6 +50,7 @@ import {
   savedCard,
   type ChangeRecord,
   type FeeState,
+  type NewChange,
   type SavedCard,
   type SignatureRecord,
 } from './store';
@@ -332,6 +334,9 @@ async function collectLateFee(
       customerId: card?.customerId,
       amountCents: cents,
       description,
+      onDraft: async (stripeRef) => {
+        await addBookingChange({ bookingRef: booking.ref, kind: 'fee_drafted', by: 'system', feeCents: cents, stripeRef });
+      },
     });
     if (invoice) {
       await addBookingChange({
@@ -352,46 +357,73 @@ async function collectLateFee(
 }
 
 /**
- * How long a charge may still be on its way. Asked sooner, Stripe having none
- * could mean "not yet".
+ * How long collecting a fee can take, with room to spare: the server gives up
+ * on a request after a minute. Asked sooner, "Stripe has none" could mean "not
+ * yet".
  */
-const CHARGE_SETTLED_MS = 10 * 60_000;
+const FEE_SETTLED_MS = 10 * 60_000;
+
+/** What «Mirar en Stripe» found. `unknown`: still nobody can say. `settled`: there was nothing in doubt. */
+export type FeeCheck = 'charged' | 'invoiced' | 'paid' | 'not-charged' | 'unknown' | 'settled';
+
+type FeeRow = Pick<NewChange, 'stripeCustomer' | 'stripeRef' | 'detail'> & {
+  kind: 'fee_charged' | 'fee_invoiced' | 'fee_paid' | 'fee_failed';
+};
+
+const FEE_FOUND: Record<FeeRow['kind'], FeeCheck> = {
+  fee_charged: 'charged',
+  fee_invoiced: 'invoiced',
+  fee_paid: 'paid',
+  fee_failed: 'not-charged',
+};
+
+/** What Stripe has for the fee this row left in doubt, as the row that settles it. Null when it has nothing. */
+async function feeInStripe(ref: string, doubt: ChangeRecord, changes: ChangeRecord[]): Promise<FeeRow | null> {
+  if (doubt.kind === 'fee_drafted') {
+    const invoice = doubt.stripeRef ? await readInvoice(doubt.stripeRef) : null;
+    if (invoice?.status === 'paid') return { kind: 'fee_paid', stripeRef: invoice.id };
+    if (invoice?.status === 'open') return { kind: 'fee_invoiced', stripeRef: invoice.id, detail: invoice.hostedUrl ?? undefined };
+    // Still a draft: Stripe emails those to nobody.
+    return null;
+  }
+  // The card on file when it happened. One saved since can belong to another
+  // Stripe customer, who was never charged.
+  const card = savedCard(changes.slice(0, changes.indexOf(doubt)));
+  const stripeCustomer = doubt.stripeCustomer ?? card?.customerId;
+  const charge = stripeCustomer ? await findLateFee(ref, stripeCustomer) : null;
+  if (charge?.status === 'charged') return { kind: 'fee_charged', stripeCustomer, stripeRef: charge.id, detail: card?.label };
+  if (charge?.status === 'refused') return { kind: 'fee_failed', stripeCustomer, detail: `card: ${charge.reason}` };
+  return null;
+}
 
 /**
- * `unknown`: still nobody can say. `settled`: there was nothing in doubt.
- */
-export type FeeCheck = 'charged' | 'not-charged' | 'unknown' | 'settled';
-
-/**
- * What became of a fee in doubt (`unclear`): the owner's «Mirar en Stripe».
- * It only asks. Found charged, it is written down as charged; refused, or
- * never there, as not collected, for the owner to settle with the customer —
- * who was told they would hear, so they are written to either way.
+ * What became of a fee in doubt (`unclear`): the owner's «Mirar en Stripe». It
+ * asks, writes down the answer and never charges. The customer was told they
+ * would hear, so they are written to as well.
  */
 export async function checkUnclearFee(ref: string, now = new Date()): Promise<FeeCheck> {
   const view = await bookingView(ref, now);
   if (view?.fee?.state !== 'unclear') return 'settled';
-  const { booking, card, changes } = view;
-  const { feeCents: cents, createdAt } = view.fee.change;
-  if (!stripeEnabled() || !card || cents === undefined) return 'unknown';
+  const { booking, changes } = view;
+  const doubt = view.fee.change;
+  const { feeCents: cents } = doubt;
+  if (!stripeEnabled() || cents === undefined) return 'unknown';
 
-  const found = await attempt(ref, 'could not look up the late fee', async () => ({ charge: await findLateFee(ref, card.customerId) }));
-  if (!found) return 'unknown';
-  const charge = found.charge;
-  if (!charge && now.getTime() - Date.parse(createdAt) < CHARGE_SETTLED_MS) return 'unknown';
+  // Only `fee_unclear` says the cancellation is done with the fee. With any
+  // other row it may be collecting it right now, and it writes its own answer.
+  const over = now.getTime() - Date.parse(doubt.createdAt) >= FEE_SETTLED_MS;
+  if (!over && doubt.kind !== 'fee_unclear') return 'unknown';
+  const found = await attempt(ref, 'could not look up the late fee', async () => ({ row: await feeInStripe(ref, doubt, changes) }));
+  if (!found || (!found.row && !over)) return 'unknown';
+  const row: FeeRow = found.row ?? { kind: 'fee_failed', detail: 'Stripe has nothing for it' };
 
-  const charged = charge?.status === 'charged';
-  await addBookingChange({
-    bookingRef: ref,
-    kind: charged ? 'fee_charged' : 'fee_failed',
-    by: 'owner',
-    feeCents: cents,
-    stripeCustomer: card.customerId,
-    stripeRef: charged ? charge.id : undefined,
-    detail: charged ? card.label : `card: ${charge?.status === 'refused' ? charge.reason : 'Stripe has no charge'}`,
-  });
-  // On again since: "your cleaning is cancelled" is not what to write now.
-  if (booking.status === 'CANCELED') {
+  // Pressed twice: the first one has answered, and written to the customer.
+  if (feeState(await changesFor(ref))?.change.id !== doubt.id) return 'settled';
+  await addBookingChange({ bookingRef: ref, by: 'owner', feeCents: cents, ...row });
+
+  // Not to somebody who paid it, who knows. Nor for a booking that is on again:
+  // "your cleaning is cancelled" is not what to write now.
+  if (row.kind !== 'fee_paid' && booking.status === 'CANCELED') {
     const noShow = [...changes].reverse().find((c) => c.kind === 'cancel' || c.kind === 'no_show')?.kind === 'no_show';
     const { subject, html } = bookingChangeEmail({
       lang: langOf(view),
@@ -401,12 +433,17 @@ export async function checkUnclearFee(ref: string, now = new Date()): Promise<Fe
       kind: noShow ? 'no_show' : 'canceled',
       date: booking.date,
       time: booking.time,
-      fee: charged ? { cents, state: 'charged', cardLabel: card.label } : { cents, state: 'failed' },
+      fee:
+        row.kind === 'fee_charged'
+          ? { cents, state: 'charged', cardLabel: row.detail }
+          : row.kind === 'fee_invoiced'
+            ? { cents, state: 'invoiced', invoiceUrl: row.detail }
+            : { cents, state: 'failed' },
       manageUrl: manageUrl(ref),
     });
     await sendEmail({ to: booking.customerEmail, subject, html });
   }
-  return charged ? 'charged' : 'not-charged';
+  return FEE_FOUND[row.kind];
 }
 
 /**
@@ -541,21 +578,26 @@ export async function cancelBooking(
 
   await updateBookingStatus(ref, 'CANCELED');
   await attempt(ref, 'offers not withdrawn', () => expireOffers(ref));
+  // Before anything that waits for somebody else's server: if this one is
+  // stopped meanwhile, the row is all that says there was a fee.
+  const written = await attempt(ref, 'change not written down', () =>
+    addBookingChange({
+      bookingRef: ref,
+      kind: 'cancel',
+      by: 'customer',
+      fromDate: booking.date,
+      fromTime: booking.time,
+      hoursBefore: hoursRounded(facts.hoursBefore),
+      late: cancel.kind === 'fee',
+      feeCents: fee ?? undefined,
+    }),
+  );
   const { notifyAssignedPro } = await import('../dispatch');
   await attempt(ref, 'pro notice', () => notifyAssignedPro(booking, { kind: 'canceled', by: 'customer' }));
-  await addBookingChange({
-    bookingRef: ref,
-    kind: 'cancel',
-    by: 'customer',
-    fromDate: booking.date,
-    fromTime: booking.time,
-    hoursBefore: hoursRounded(facts.hoursBefore),
-    late: cancel.kind === 'fee',
-    feeCents: fee ?? undefined,
-  });
 
   const lang = langOf(view);
-  const notice = fee !== null ? await collectLateFee(booking, fee, view.changes, lang) : null;
+  // Without the row, no charge: nothing would say what it was for.
+  const notice = fee !== null && written ? await collectLateFee(booking, fee, view.changes, lang) : null;
   await settleBookingInvoice(ref);
   const { subject, html } = bookingChangeEmail({
     lang,
@@ -676,7 +718,8 @@ export async function markNoShow(ref: string, now = new Date()): Promise<NoShowR
 export async function markFeePaid(ref: string, invoiceId: string): Promise<void> {
   const changes = await changesFor(ref);
   if (changes.some((c) => c.kind === 'fee_paid' && c.stripeRef === invoiceId)) return;
-  if (!changes.some((c) => c.kind === 'fee_invoiced' && c.stripeRef === invoiceId)) return;
-  const invoiced = changes.find((c) => c.kind === 'fee_invoiced' && c.stripeRef === invoiceId);
-  await addBookingChange({ bookingRef: ref, kind: 'fee_paid', by: 'system', feeCents: invoiced?.feeCents, stripeRef: invoiceId });
+  // Drafted is enough: the server may have stopped after the invoice went out.
+  const invoiced = changes.find((c) => (c.kind === 'fee_drafted' || c.kind === 'fee_invoiced') && c.stripeRef === invoiceId);
+  if (!invoiced) return;
+  await addBookingChange({ bookingRef: ref, kind: 'fee_paid', by: 'system', feeCents: invoiced.feeCents, stripeRef: invoiceId });
 }

@@ -65,14 +65,18 @@ async function book(hours: number, assigned: string | null = 'pro_maria') {
 }
 
 /** Runs `fn` with everything it sends caught here, and Stripe answered by `stripe`. */
-async function sending<T>(fn: () => Promise<T>, opts: { stripe?: FakeStripe; twilio?: number } = {}) {
+async function sending<T>(fn: () => Promise<T>, opts: { stripe?: FakeStripe; twilio?: number; onText?: () => Promise<void> } = {}) {
   const texts: { to: string; body: string }[] = [];
   const mails: { to: string; subject: string; html: string }[] = [];
   const answer = await withStripe(opts.stripe ?? new FakeStripe(), async () => {
     const toStripe = globalThis.fetch;
-    globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+    globalThis.fetch = (async (url: unknown, init?: { body?: unknown; signal?: unknown }) => {
       const { hostname } = new URL(String(url));
+      // One that never answers would hold the cancellation until the server
+      // kills it, half done.
+      assert.ok(init?.signal instanceof AbortSignal, `${hostname} is given no time limit`);
       if (hostname === 'api.twilio.com') {
+        await opts.onText?.();
         const body = new URLSearchParams(String(init?.body));
         texts.push({ to: body.get('To')!, body: body.get('Body')! });
         return new Response('{}', { status: opts.twilio ?? 201 });
@@ -138,6 +142,20 @@ test('a row that cannot be written stops neither the text nor the invoice', asyn
   assert.equal(stripe.invoices.get('in_open')?.status, 'void');
   assert.equal((await getBookingInvoice(booking.ref))?.status, 'VOID');
   assert.deepEqual((await changesFor(booking.ref)).map((c) => c.kind), ['invoice_voided'], 'the row that failed is the one missing');
+});
+
+test('a late cancellation is written down before anybody is told: the server may stop while it waits', async () => {
+  const { cancelBooking, changesFor, feeForBooking, feeState, signPolicy } = await load();
+  const booking = await book(5);
+  await signPolicy(booking, { name: 'Ana Pérez', accepted: true, lang: 'es', feeShown: feeForBooking(booking) });
+  let fee: string | undefined;
+  const { texts } = await sending(() => cancelBooking(booking.ref, { feeShown: 6250 }), {
+    onText: async () => {
+      fee = feeState(await changesFor(booking.ref))?.state;
+    },
+  });
+  assert.equal(texts.length, 1);
+  assert.equal(fee, 'unclear', 'stopped here, the panel says there is a fee to look at');
 });
 
 test('the customer hears what became of a fee in doubt: they were told they would', async () => {

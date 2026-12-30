@@ -76,6 +76,11 @@ export class FakeStripe {
     return made;
   }
 
+  /** Stripe forgets a key after 24 hours: the same request then is a new one. */
+  aDayLater(): void {
+    this.answered.clear();
+  }
+
   /** "POST /invoices", in order. */
   get asked(): string[] {
     return this.calls.map((c) => `${c.method} ${c.path}`);

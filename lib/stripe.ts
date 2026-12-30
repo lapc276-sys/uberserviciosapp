@@ -126,7 +126,7 @@ export interface InvoiceState {
   id: string;
   /** draft | open | paid | void | uncollectible */
   status: string;
-  /** What issueInvoice made it for. Null on one from before 23 dec 2026. */
+  /** What issueInvoice made it for. Null on one from before 23 dec 2026 (lib/bookings/invoice.ts). */
   kind: string | null;
   totalCents: number;
   customerId: string | null;
@@ -141,7 +141,9 @@ const INVOICE_ID = /^in_[A-Za-z0-9_]{1,200}$/;
  * Every call has an idempotency key: the first two from the job, the rest from
  * the invoice itself (completeInvoice). So a retry or a second "Completed"
  * repeats this invoice instead of making another, and one that replaces an
- * older one never collides with the older one's keys.
+ * older one never collides with the older one's keys. The invoice's key names
+ * its customer too: a second customer (invoiceStep) under the same key is
+ * another request to Stripe, and it refuses those for a day.
  */
 export async function issueInvoice(job: InvoiceJob): Promise<IssuedInvoice | null> {
   if (!stripeEnabled()) return null;
@@ -157,7 +159,7 @@ export async function issueInvoice(job: InvoiceJob): Promise<IssuedInvoice | nul
       'metadata[ref]': job.ref,
       'metadata[kind]': job.kind,
     },
-    `${job.kind}_invoice_${job.key}`,
+    `${job.kind}_invoice_${job.key}_${customerId}`,
   );
   await job.onDraft?.(draft.id);
   // Read back, not assumed: a repeated key gives back an earlier invoice, which
@@ -435,6 +437,7 @@ export async function invoiceLateFee(p: {
   customerId?: string;
   amountCents: number;
   description: string;
+  onDraft: InvoiceJob['onDraft'];
 }): Promise<IssuedInvoice | null> {
   return issueInvoice({
     key: p.ref,
@@ -446,6 +449,7 @@ export async function invoiceLateFee(p: {
     cents: p.amountCents,
     dueDays: 7,
     line: p.description,
+    onDraft: p.onDraft,
   });
 }
 

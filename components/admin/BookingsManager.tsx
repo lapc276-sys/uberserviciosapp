@@ -81,9 +81,14 @@ function invoiceLine(b: Booking): { text: string; action?: 'send-invoice' | 'voi
   };
 }
 
+/** The request may have arrived and only its answer been lost: a second press could be a second charge. */
+const NO_ANSWER = 'Sin conexión. Mira cómo quedó antes de probar otra vez.';
+
 /** What Stripe said about a fee in doubt («Mirar en Stripe»). */
 const FEE_CHECK: Record<FeeCheck, string> = {
   charged: 'Stripe dice que sí se cobró. Queda anotado.',
+  invoiced: 'Hay una factura por el cargo, todavía sin pagar. Queda anotado.',
+  paid: 'El cliente ya pagó la factura del cargo. Queda anotado.',
   'not-charged': 'Stripe dice que no se cobró. Queda como cargo sin cobrar.',
   unknown: 'Todavía no se sabe. Prueba otra vez en unos minutos, o búscalo en Stripe.',
   settled: 'Este cargo ya no estaba en duda.',
@@ -157,7 +162,7 @@ export function BookingsManager({ bookings }: { bookings: Booking[] }) {
       else if (data.pro === 'told') setNote({ ref, at: 'status', text: `Le mandamos un SMS a ${proName}.` });
       else if (data.pro === 'not-told') setNote({ ref, at: 'status', text: `A ${proName} no se le mandó ningún SMS: avísale tú.` });
     } catch {
-      setNote({ ref, at: 'status', text: 'Sin conexión. Mira cómo quedó antes de probar otra vez.' });
+      setNote({ ref, at: 'status', text: NO_ANSWER });
     }
     setBusy('');
     startTransition(() => router.refresh());
@@ -184,10 +189,14 @@ export function BookingsManager({ bookings }: { bookings: Booking[] }) {
     const amount = money(b.policy?.feeCents ?? null);
     if (!window.confirm(`¿Quien iba a limpiar no pudo entrar en ${b.ref}? Se cierra la reserva y se cobra el cargo de ${amount}.`)) return;
     setBusy(b.ref);
-    const res = await fetch(`/api/admin/bookings/${b.ref}/no-show`, { method: 'POST' });
-    const data = await res.json().catch(() => ({}));
+    try {
+      const res = await fetch(`/api/admin/bookings/${b.ref}/no-show`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      setNote({ ref: b.ref, at: 'policy', text: res.ok ? 'Reserva cerrada.' : `No se pudo: ${data.error ?? res.status}` });
+    } catch {
+      setNote({ ref: b.ref, at: 'policy', text: NO_ANSWER });
+    }
     setBusy('');
-    setNote({ ref: b.ref, at: 'policy', text: res.ok ? 'Reserva cerrada.' : `No se pudo: ${data.error ?? res.status}` });
     startTransition(() => router.refresh());
   }
 

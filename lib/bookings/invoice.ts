@@ -1,6 +1,6 @@
 import { getService } from '../config/services';
 import { createInvoice, getBookingInvoice, voidBookingInvoiceRecord, type BookingRecord } from '../data';
-import { completeInvoice, issueInvoice, readInvoice, stripeEnabled, type IssuedInvoice } from '../stripe';
+import { completeInvoice, issueInvoice, readInvoice, stripeEnabled, withdrawInvoice, type IssuedInvoice } from '../stripe';
 
 /**
  * The invoice for a booking, sent once the job is done (owner's decision,
@@ -72,27 +72,33 @@ export async function invoiceAfterService(b: BookingRecord): Promise<AfterServic
       // Paid, and this Stripe account has never heard of it: it was paid in
       // another one. Nobody is asked to pay twice on a guess.
       if (!made && record.status === 'PAID') return { status: 'paid' };
-      if (made && made.status !== 'void' && (made.totalCents > 0 || made.status === 'draft')) {
+      if (made) {
         const total = made.totalCents || cents;
-        if (made.status === 'paid') {
+        const paid = made.status === 'paid' && made.totalCents > 0;
+        if (!paid && made.kind && made.status !== 'void' && (made.totalCents > 0 || made.status === 'draft')) {
+          // The customer has it. Not emailed again: a reminder is the owner's
+          // to send, not something a second click does.
+          if (record.status !== 'DRAFT' && made.status !== 'draft') return { status: 'exists' };
+          return finish(b.ref, total, await completeInvoice({ cents: total, line }, made));
+        }
+        // Voided, or out at $0. Or from before 23 dec, which is to say without
+        // a `kind`: for the full price whatever the promo, and never emailed,
+        // though its record says SENT. Taken back, and another one made below —
+        // unless the customer has paid it.
+        if (paid || (await withdrawInvoice(made.id)) === 'paid') {
           await createInvoice({ ref: b.ref, amount: total, stripeId: made.id, status: 'PAID' });
           return { status: 'paid' };
         }
-        // The customer has it. Not emailed again: a reminder is the owner's to
-        // send, not something a second click does. One without a `kind` is from
-        // before 23 dec, and it says SENT, but nothing ever emailed it.
-        if (record.status !== 'DRAFT' && made.status !== 'draft' && made.kind) return { status: 'exists' };
-        return finish(b.ref, total, await completeInvoice({ cents: total, line }, made));
       }
+      // Before the new one is made: if that fails, the panel says there is no
+      // invoice, and offers to try again.
+      await voidBookingInvoiceRecord(b.ref);
     }
 
     if (cents <= 0) return { status: 'nothing' };
-    // The old one is no good. Written down before the new one is made: if that
-    // fails, the panel says there is no invoice, and offers to try again.
-    if (record?.stripeId && record.status !== 'VOID') await voidBookingInvoiceRecord(b.ref);
     const issued = await issueInvoice({
-      // One that was voided, or went out empty, is replaced by a new one: with
-      // the old key Stripe would answer with the old invoice.
+      // One that replaces another has its own key: with the old one Stripe
+      // would answer with the old invoice.
       key: record?.stripeId ? `${b.ref}_after_${record.stripeId}` : b.ref,
       kind: 'booking',
       ref: b.ref,

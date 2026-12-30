@@ -787,8 +787,16 @@ Todo está en `lib/bookings/`.
     podía pagar dos veces.
   - **«Mirar en Stripe»** (`checkUnclearFee`) resuelve la duda: solo pregunta,
     nunca cobra. Anota si se cobró o no, y se lo escribe al cliente, a quien
-    se le dijo que se le diría. "Stripe no tiene ningún cargo" vale como «no se
-    cobró» solo pasados 10 minutos: antes puede venir en camino.
+    se le dijo que se le diría.
+    - "Stripe no tiene ningún cargo" vale como «no se cobró» solo pasados 10
+      minutos: antes puede venir en camino. Y mientras la cancelación pueda
+      seguir en marcha (no hay `fee_unclear`), espera ese tiempo siempre: la
+      cancelación anota y escribe al cliente ella misma.
+    - **Busca con la tarjeta que había al cancelar**, no con la última. Una
+      guardada un día después es de otro cliente de Stripe, al que no se le
+      cobró nada, y «no se cobró» llevaría a cobrar otra vez.
+    - Sin tarjeta, mira la factura del cargo, que se anota (`fee_drafted`)
+      antes de que pueda llegarle a nadie.
   - Sin Stripe, el cargo queda «pendiente» en `/admin/bookings`.
 - **Nada se edita** (`BookingChange`): cambios de fecha, cancelación, «no
   pudimos entrar», tarjeta y cobro son filas nuevas, como `QuoteEvent`.
@@ -817,6 +825,9 @@ Todo está en `lib/bookings/`.
     tarde todavía puede estar en camino.
   - **Un paso que falla no detiene los demás** (`attempt`). La reserva ya dice
     «cancelada», así que nadie puede volver a apretar para lo que faltó.
+  - **Primero se anota la cancelación, luego se avisa y se cobra.** Si el
+    servidor se para esperando a Twilio o a Stripe, esa fila es lo único que
+    dice que había un cargo. Los SMS y los correos esperan 10 s como mucho.
   - Reabrirla no devuelve las ofertas. «Re-offer» las abre otra vez, también a
     quien dijo que no: se les escribe que el trabajo es suyo si lo quieren, y el
     enlace les decía que no era para ellos.
@@ -852,7 +863,8 @@ no entra en la factura.
   - **Stripe repite un día su primera respuesta a cada clave, también un error
     suyo**, y «Mandar la factura» fallaba hasta mañana. Cuando avisa de que está
     repitiendo (`Idempotent-Replayed`), se pide otra vez con otra clave
-    (`invoiceStep`), siempre después de leer cómo quedó la factura.
+    (`invoiceStep`), siempre después de leer cómo quedó la factura. Eso puede
+    crear otro cliente de Stripe, así que la clave de la factura lo nombra.
   - **Nunca en el cobro a la tarjeta ni en el pago a quien limpia**: ahí otra
     clave es pagar dos veces.
 - **Primero la factura, después su línea dentro de ella**, luego se finaliza y
@@ -862,8 +874,9 @@ no entra en la factura.
 - **Se le pregunta a Stripe qué es la factura**; lo anotado no basta. Una vieja
   salió en $0, y a esas Stripe las llama «pagadas». Una anulada o en $0 se
   cambia por otra nueva, con otra clave: con la vieja, Stripe devuelve la vieja.
-  Una de antes del 23 dic se finalizó y nunca se mandó, aunque el registro diga
-  SENT: se reconoce porque no lleva `metadata[kind]`, y se manda.
+  Una de antes del 23 dic (no lleva `metadata[kind]`) nunca se mandó, aunque el
+  registro diga SENT, y no resta la promoción: si nadie la pagó, se anula y sale
+  otra con la cantidad de ahora.
 - **DRAFT es "el cliente no la tiene"**: sin Stripe, a medias, o hecha y sin
   correo. SENT solo se escribe cuando Stripe aceptó mandarla. El panel dice en
   qué quedó, con «Mandar la factura» o, si se canceló, «Anular la factura».

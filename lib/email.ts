@@ -54,6 +54,8 @@ export async function sendEmail({ to, subject, html, replyTo, marketing }: Email
         // Left out when there is none: an address that is null is not an address.
         reply_to: replyTo ?? site.email ?? undefined,
       }),
+      // As in lib/sms.ts: the page is waiting for this one.
+      signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) {
       console.error('[email] send failed', res.status, await res.text().catch(() => ''));

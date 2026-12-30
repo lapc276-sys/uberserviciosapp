@@ -21,6 +21,10 @@ export const CHANGE_KINDS = [
   'no_show',
   'card_saved',
   'fee_charged',
+  // The invoice for the fee exists in Stripe. Written before it can reach
+  // anybody, so `fee_invoiced` or `fee_failed` always follows unless the
+  // server stopped in between.
+  'fee_drafted',
   'fee_invoiced',
   'fee_failed',
   // The answer to the charge was lost: the card may have been charged or not.
@@ -338,23 +342,31 @@ export type FeeState = 'charged' | 'invoiced' | 'paid' | 'owed' | 'failed' | 'un
  * final for that purpose, and `unclear` stops another try until Stripe has
  * answered for it (feeAlreadyTaken, checkUnclearFee).
  *
- * A cancellation that cost a fee and has no fee row after it is `unclear` as
- * well: the server stopped between the two, and nobody wrote down what
- * happened to the card.
+ * A cancellation that cost a fee and has no fee row after it, or only a
+ * drafted invoice, is `unclear` as well: it is being collected right now, or
+ * the server stopped halfway and nobody wrote down how it ended.
  */
 export function feeState(changes: ChangeRecord[]): { state: FeeState; change: ChangeRecord } | null {
   const order: Record<string, FeeState> = {
     fee_charged: 'charged',
+    fee_drafted: 'unclear',
     fee_invoiced: 'invoiced',
     fee_paid: 'paid',
     fee_owed: 'owed',
     fee_failed: 'failed',
     fee_unclear: 'unclear',
   };
-  const last = [...changes].reverse().find((c) => c.kind in order);
-  if (last) return { state: order[last.kind], change: last };
-  const cost = changes.find((c) => (c.kind === 'cancel' || c.kind === 'no_show') && c.late && typeof c.feeCents === 'number');
-  return cost ? { state: 'unclear', change: cost } : null;
+  const at = changes.map((c) => c.kind in order).lastIndexOf(true);
+  const last = at < 0 ? null : { state: order[changes[at].kind], change: changes[at] };
+  if (!last || last.state === 'failed' || last.state === 'owed') {
+    // Nothing taken so far, so a cancellation after it asks for the fee again.
+    // The first one: while it is in doubt, the ones that follow ask for nothing.
+    const cost = changes
+      .slice(at + 1)
+      .find((c) => (c.kind === 'cancel' || c.kind === 'no_show') && c.late && typeof c.feeCents === 'number');
+    if (cost) return { state: 'unclear', change: cost };
+  }
+  return last;
 }
 
 /**
