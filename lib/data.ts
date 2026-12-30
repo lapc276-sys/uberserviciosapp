@@ -559,9 +559,9 @@ export async function proLoadOn(date: string): Promise<Record<string, number>> {
 export async function createJobOffers(ref: string, proIds: string[]): Promise<void> {
   if (!isDbConfigured || !prisma) {
     for (const proId of proIds) {
-      if (!memory.offers.some((o) => o.bookingRef === ref && o.proId === proId)) {
-        memory.offers.push({ bookingRef: ref, proId, status: 'PENDING' });
-      }
+      const offer = memory.offers.find((o) => o.bookingRef === ref && o.proId === proId);
+      if (!offer) memory.offers.push({ bookingRef: ref, proId, status: 'PENDING' });
+      else if (offer.status !== 'ACCEPTED') offer.status = 'PENDING';
     }
     return;
   }
@@ -570,6 +570,13 @@ export async function createJobOffers(ref: string, proIds: string[]): Promise<vo
   await prisma.jobOffer.createMany({
     data: proIds.map((proId) => ({ bookingId: booking.id, proId })),
     skipDuplicates: true,
+  });
+  // Offered again: they are being texted that it is theirs to take, so an
+  // offer that expired (the booking was cancelled, and is on again) or that
+  // they declined has to be open again too.
+  await prisma.jobOffer.updateMany({
+    where: { bookingId: booking.id, proId: { in: proIds }, status: { in: ['EXPIRED', 'DECLINED'] } },
+    data: { status: 'PENDING', sentAt: new Date(), respondedAt: null },
   });
 }
 

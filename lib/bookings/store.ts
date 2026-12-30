@@ -335,7 +335,8 @@ export type FeeState = 'charged' | 'invoiced' | 'paid' | 'owed' | 'failed' | 'un
 /**
  * Where this booking's late fee stands, from the latest fee row. A fee is
  * charged or invoiced at most once: `charged`, `invoiced` and `paid` are
- * final for that purpose, and `unclear` too (see feeAlreadyTaken).
+ * final for that purpose, and `unclear` stops another try until Stripe has
+ * answered for it (feeAlreadyTaken, checkUnclearFee).
  *
  * A cancellation that cost a fee and has no fee row after it is `unclear` as
  * well: the server stopped between the two, and nobody wrote down what
@@ -362,6 +363,8 @@ export function feeState(changes: ChangeRecord[]): { state: FeeState; change: Ch
  * Stripe, never by trying again.
  */
 export function feeAlreadyTaken(changes: ChangeRecord[]): boolean {
+  // The latest word on it: one in doubt that Stripe has since answered for
+  // (checkUnclearFee) is not in doubt any more.
   if (feeState(changes)?.state === 'unclear') return true;
-  return changes.some((c) => ['fee_charged', 'fee_invoiced', 'fee_paid', 'fee_unclear'].includes(c.kind));
+  return changes.some((c) => ['fee_charged', 'fee_invoiced', 'fee_paid'].includes(c.kind));
 }

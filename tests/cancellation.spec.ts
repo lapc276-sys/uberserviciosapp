@@ -242,6 +242,10 @@ test.describe('with the signature off, which is how it starts', () => {
     await invoice.getByRole('button', { name: 'Mandar la factura' }).click();
     await expect(invoice.getByRole('status')).toContainText('cóbrala a mano');
 
+    // Somebody has the job.
+    await row(off.ref).getByRole('button', { name: 'Assign' }).click();
+    await expect(row(off.ref).getByRole('button', { name: 'Assign' })).toHaveCount(0);
+
     // Cancelling asks first, and says who will not hear about it.
     const asked: string[] = [];
     let answer = false;
@@ -258,12 +262,18 @@ test.describe('with the signature off, which is how it starts', () => {
     expect(asked).toHaveLength(2);
     expect(asked[0]).toContain('No se cobra ningún cargo');
     expect(asked[0]).toContain('avísale tú');
+    // What happened to the text is said once it has happened. No SMS is set up
+    // here, so nobody told the cleaner, and somebody has to.
+    expect(asked[0]).toContain('le mandamos un SMS y te decimos si salió');
+    await expect(page.getByTestId(`invoice-${off.ref}`).getByRole('status')).toHaveText(/^A \S.+ no se le mandó ningún SMS: avísale tú\./);
 
     // What the route will not do, whatever the page asks.
     const patch = (ref: string, data: object) => page.request.patch(`/api/admin/bookings/${ref}`, { data });
     expect((await patch(off.ref, { action: 'send-invoice' })).status()).toBe(409);
     expect((await patch(done.ref, { action: 'void-invoice' })).status()).toBe(409);
     expect((await patch('HMG-NOBODY', { status: 'CANCELED' })).status()).toBe(404);
+    const fee = await patch(off.ref, { action: 'check-fee' });
+    expect([fee.status(), (await fee.json()).fee]).toEqual([200, 'settled']);
 
     await page.goto(off.link);
     await expect(page.getByTestId('booking-status')).toHaveText('Cancelada');

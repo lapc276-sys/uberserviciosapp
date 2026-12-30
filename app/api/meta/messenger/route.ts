@@ -45,7 +45,7 @@ function verifySignature(raw: string, signature: string | null): boolean {
 }
 
 async function sendMessage(recipientId: string, text: string, platform: 'messenger' | 'instagram') {
-  const token = platform === 'instagram' ? (process.env.META_IG_TOKEN ?? process.env.META_PAGE_TOKEN) : process.env.META_PAGE_TOKEN;
+  const token = platform === 'instagram' ? process.env.META_IG_TOKEN || process.env.META_PAGE_TOKEN : process.env.META_PAGE_TOKEN;
   if (!token) {
     if (process.env.NODE_ENV !== 'production') console.log(`[${platform}] (dry-run) → ${recipientId}: ${text}`);
     return;

@@ -1,5 +1,5 @@
 import { getService } from '../config/services';
-import { createInvoice, getBookingInvoice, type BookingRecord } from '../data';
+import { createInvoice, getBookingInvoice, voidBookingInvoiceRecord, type BookingRecord } from '../data';
 import { completeInvoice, issueInvoice, readInvoice, stripeEnabled, type IssuedInvoice } from '../stripe';
 
 /**
@@ -79,13 +79,17 @@ export async function invoiceAfterService(b: BookingRecord): Promise<AfterServic
           return { status: 'paid' };
         }
         // The customer has it. Not emailed again: a reminder is the owner's to
-        // send, not something a second click does.
-        if (record.status !== 'DRAFT' && made.status !== 'draft') return { status: 'exists' };
+        // send, not something a second click does. One without a `kind` is from
+        // before 23 dec, and it says SENT, but nothing ever emailed it.
+        if (record.status !== 'DRAFT' && made.status !== 'draft' && made.kind) return { status: 'exists' };
         return finish(b.ref, total, await completeInvoice({ cents: total, line }, made));
       }
     }
 
     if (cents <= 0) return { status: 'nothing' };
+    // The old one is no good. Written down before the new one is made: if that
+    // fails, the panel says there is no invoice, and offers to try again.
+    if (record?.stripeId && record.status !== 'VOID') await voidBookingInvoiceRecord(b.ref);
     const issued = await issueInvoice({
       // One that was voided, or went out empty, is replaced by a new one: with
       // the old key Stripe would answer with the old invoice.

@@ -145,14 +145,17 @@ export async function forceAssign(input: DispatchInput): Promise<ProRecord | nul
  * moved to another day (lib/bookings). A cleaner nobody told turns up at a
  * door nobody opens. The job stays theirs after a move; if the new day does
  * not suit them they say so, and the job goes back to the marketplace.
+ *
+ * True when the text went out. No phone on file, SMS not set up or Twilio
+ * refusing it are all "nobody told them", and somebody has to call.
  */
 export async function notifyAssignedPro(
   booking: Pick<BookingRecord, 'ref' | 'proId' | 'serviceSlug' | 'date' | 'time' | 'city'>,
   change: { kind: 'canceled'; by: 'customer' | 'owner' } | { kind: 'reopened' } | { kind: 'moved'; date: string; time: string },
-): Promise<void> {
-  if (!booking.proId) return;
+): Promise<boolean> {
+  if (!booking.proId) return false;
   const pro = await getProById(booking.proId);
-  if (!pro?.phone) return;
+  if (!pro?.phone) return false;
   const what = getService(booking.serviceSlug)?.shortName ?? 'Cleaning';
   const job = `${what} on ${booking.date} at ${booking.time}, ${booking.city}. Ref ${booking.ref}.`;
   const cannot = "If you can't make it, reply and we'll offer it again.";
@@ -162,5 +165,5 @@ export async function notifyAssignedPro(
       : change.kind === 'reopened'
         ? `${site.name}: Back on — ${job} ${cannot}`
         : `${site.name}: New date — ${what} moved from ${booking.date} ${booking.time} to ${change.date} ${change.time}, ${booking.city}. Ref ${booking.ref}. ${cannot}`;
-  await sendSms(pro.phone, text);
+  return sendSms(pro.phone, text);
 }

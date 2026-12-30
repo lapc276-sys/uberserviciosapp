@@ -18,13 +18,19 @@ export interface StripeCall {
 interface Answer {
   status: number;
   json: object;
+  /** Stripe's own mark on an answer it had stored for this key. */
+  replayed?: boolean;
 }
 
 /**
  * What goes wrong with a call. `down`: Stripe never hears it. `lost`: Stripe
- * does it, and the answer never arrives. An answer: Stripe says that instead.
+ * does it, and the answer never arrives. `broken`: Stripe does it, and says it
+ * failed. An answer: Stripe says that instead of doing it.
  */
-export type Fault = 'down' | 'lost' | Answer;
+export type Fault = 'down' | 'lost' | 'broken' | Answer;
+
+/** Stripe failing on its side. It gives a repeated key this same answer for a day. */
+export const BROKEN: Answer = { status: 500, json: { error: { message: 'Something went wrong on our end' } } };
 
 interface FakeInvoice {
   id: string;
@@ -33,6 +39,7 @@ interface FakeInvoice {
   customer: string | null;
   /** Times Stripe emailed it. */
   emails: number;
+  metadata: { kind?: string };
 }
 
 export interface FakeIntent {
@@ -63,8 +70,8 @@ export class FakeStripe {
   ) {}
 
   /** An invoice that was there before the test. */
-  has(invoice: { id: string; status: FakeInvoice['status']; total: number; customer?: string }): FakeInvoice {
-    const made: FakeInvoice = { emails: 0, customer: 'cus_before', ...invoice };
+  has(invoice: { id: string; status: FakeInvoice['status']; total: number; customer?: string; metadata?: { kind?: string } }): FakeInvoice {
+    const made: FakeInvoice = { emails: 0, customer: 'cus_before', metadata: { kind: 'booking' }, ...invoice };
     this.invoices.set(made.id, made);
     return made;
   }
@@ -92,17 +99,21 @@ export class FakeStripe {
 
     const fault = this.wrong(call);
     if (fault === 'down') throw new TypeError('fetch failed');
-    const answer = this.once(call, typeof fault === 'object' ? fault : undefined);
+    const answer = this.once(call, fault);
     if (fault === 'lost') throw new TypeError('fetch failed');
-    return new Response(JSON.stringify(answer.json), { status: answer.status });
+    return new Response(JSON.stringify(answer.json), {
+      status: answer.status,
+      headers: answer.replayed ? { 'Idempotent-Replayed': 'true' } : {},
+    });
   }
 
   /** Stripe's idempotency: the first answer again, a 500 included; another request with the same key is an error. */
-  private once(call: StripeCall, instead?: Answer): Answer {
+  private once(call: StripeCall, fault: Fault | void): Answer {
     const request = `${call.path}?${call.body}`;
     const before = call.key ? this.answered.get(call.key) : undefined;
-    if (before) return before.request === request ? before : no(400, 'Keys for idempotent requests can only be used with the same parameters');
-    const answer = instead ?? this.act(call);
+    if (before) return before.request === request ? { ...before, replayed: true } : no(400, 'Keys for idempotent requests can only be used with the same parameters');
+    const done = typeof fault === 'object' ? fault : this.act(call);
+    const answer = fault === 'broken' ? BROKEN : done;
     if (call.key && answer.status !== 409 && answer.status !== 429) this.answered.set(call.key, { ...answer, request });
     return answer;
   }
@@ -130,10 +141,17 @@ export class FakeStripe {
       return ok(intent);
     }
     if (method === 'GET' && path === '/payment_intents') {
-      return ok({ data: this.intents.filter((i) => i.customer === query.get('customer')) });
+      return ok({ data: this.intents.filter((i) => i.customer === query.get('customer')).reverse() });
     }
     if (method === 'POST' && path === '/invoices') {
-      const invoice: FakeInvoice = { id: this.id('in'), status: 'draft', total: 0, customer: body.get('customer'), emails: 0 };
+      const invoice: FakeInvoice = {
+        id: this.id('in'),
+        status: 'draft',
+        total: 0,
+        customer: body.get('customer'),
+        emails: 0,
+        metadata: { kind: body.get('metadata[kind]') ?? undefined },
+      };
       this.invoices.set(invoice.id, invoice);
       return ok(invoice);
     }

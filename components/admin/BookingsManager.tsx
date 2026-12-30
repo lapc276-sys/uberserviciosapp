@@ -2,8 +2,9 @@
 
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
-import { UserPlus, Loader2, Send, Link2, DoorClosed, FileText } from 'lucide-react';
+import { UserPlus, Loader2, Send, Link2, DoorClosed, FileText, Search } from 'lucide-react';
 import { formatCurrency } from '@/lib/utils';
+import type { FeeCheck, ProNotice } from '@/lib/bookings/actions';
 import type { AfterServiceInvoice } from '@/lib/bookings/invoice';
 
 interface Booking {
@@ -45,7 +46,7 @@ const FEE_WORDS: Record<string, string> = {
 
 function feeLine(fee: { state: string; cents: number | null }): string {
   // Collecting again on a guess is how a customer pays twice.
-  if (fee.state === 'unclear') return `cargo de ${money(fee.cents)} en duda: mira en Stripe si se cobró antes de cobrarlo otra vez`;
+  if (fee.state === 'unclear') return `cargo de ${money(fee.cents)} en duda: no lo cobres otra vez sin mirar si ya se cobró`;
   return `${FEE_WORDS[fee.state]} ${money(fee.cents)}`;
 }
 
@@ -80,8 +81,19 @@ function invoiceLine(b: Booking): { text: string; action?: 'send-invoice' | 'voi
   };
 }
 
-/** What came of making the invoice, in words. `link`: the customer does not have it by email. */
-function invoiceNote(inv: AfterServiceInvoice): { text: string; link?: string } {
+/** What Stripe said about a fee in doubt («Mirar en Stripe»). */
+const FEE_CHECK: Record<FeeCheck, string> = {
+  charged: 'Stripe dice que sí se cobró. Queda anotado.',
+  'not-charged': 'Stripe dice que no se cobró. Queda como cargo sin cobrar.',
+  unknown: 'Todavía no se sabe. Prueba otra vez en unos minutos, o búscalo en Stripe.',
+  settled: 'Este cargo ya no estaba en duda.',
+};
+
+/**
+ * What came of making the invoice, in words. `link`: the customer does not have
+ * it by email. `retry`: it did not work, and the button to try again goes with it.
+ */
+function invoiceNote(inv: AfterServiceInvoice): { text: string; link?: string; retry?: boolean } {
   switch (inv.status) {
     case 'sent': {
       const amount = money(inv.amount * 100);
@@ -99,7 +111,7 @@ function invoiceNote(inv: AfterServiceInvoice): { text: string; link?: string } 
     case 'nothing':
       return { text: 'No hay nada que facturar: el precio es $0.' };
     case 'failed':
-      return { text: 'No se pudo hacer la factura. Prueba otra vez con «Mandar la factura».' };
+      return { text: 'No se pudo hacer la factura. Prueba otra vez con «Mandar la factura».', retry: true };
   }
 }
 
@@ -113,16 +125,15 @@ const STATUS_STYLES: Record<string, string> = {
   CANCELED: 'bg-red-50 text-red-600 dark:bg-red-950/30',
 };
 
-/** `smsOn`: whether text messages really go out, so that the panel does not say somebody was told when nobody was. */
-export function BookingsManager({ bookings, smsOn }: { bookings: Booking[]; smsOn: boolean }) {
+export function BookingsManager({ bookings }: { bookings: Booking[] }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [busy, setBusy] = useState<string>('');
 
   /** What the last click on a booking came to, beside the button that did it. */
-  const [note, setNote] = useState<{ ref: string; at: 'policy' | 'status'; text: string; link?: string } | null>(null);
+  const [note, setNote] = useState<{ ref: string; at: 'policy' | 'status'; text: string; link?: string; retry?: boolean } | null>(null);
 
-  async function patch(ref: string, body: object) {
+  async function patch({ ref, proName }: Booking, body: object) {
     setBusy(ref);
     setNote(null);
     try {
@@ -131,10 +142,20 @@ export function BookingsManager({ bookings, smsOn }: { bookings: Booking[]; smsO
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      const data = (await res.json().catch(() => ({}))) as { invoice?: AfterServiceInvoice; error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        invoice?: AfterServiceInvoice;
+        fee?: FeeCheck;
+        pro?: ProNotice;
+        error?: string;
+      };
       if (!res.ok) {
         setNote({ ref, at: 'status', text: data.error === 'stripe' ? 'Stripe no la anuló. Prueba otra vez.' : 'No se pudo guardar. Prueba otra vez.' });
       } else if (data.invoice) setNote({ ref, at: 'status', ...invoiceNote(data.invoice) });
+      else if (data.fee) setNote({ ref, at: 'policy', text: FEE_CHECK[data.fee] });
+      // Said after it happened, not promised before: no phone on file or SMS
+      // not set up look the same from here until somebody turns up at the door.
+      else if (data.pro === 'told') setNote({ ref, at: 'status', text: `Le mandamos un SMS a ${proName}.` });
+      else if (data.pro === 'not-told') setNote({ ref, at: 'status', text: `A ${proName} no se le mandó ningún SMS: avísale tú.` });
     } catch {
       setNote({ ref, at: 'status', text: 'Sin conexión. Mira cómo quedó antes de probar otra vez.' });
     }
@@ -145,15 +166,17 @@ export function BookingsManager({ bookings, smsOn }: { bookings: Booking[]; smsO
   function setStatus(b: Booking, status: string) {
     // Cancelling tells whoever was going and voids the invoice: too much for a
     // slip on a menu.
-    if (status === 'CANCELED') {
-      const pro = !b.proName
-        ? 'Al cliente no le llega ningún aviso: avísale tú.'
-        : smsOn
-          ? `${b.proName} recibe un SMS para que no vaya. Al cliente no le llega ningún aviso: avísale tú.`
-          : `Avisa tú al cliente y a ${b.proName}: no les llega ningún mensaje.`;
-      if (!window.confirm(`¿Cancelar la reserva ${b.ref}? No se cobra ningún cargo. ${pro}`)) return;
+    if (
+      status === 'CANCELED' &&
+      !window.confirm(
+        `¿Cancelar la reserva ${b.ref}? No se cobra ningún cargo. Al cliente no le llega ningún aviso: avísale tú.${
+          b.proName ? ` Si ${b.proName} todavía tenía que ir, le mandamos un SMS y te decimos si salió.` : ''
+        }`,
+      )
+    ) {
+      return;
     }
-    void patch(b.ref, { status });
+    void patch(b, { status });
   }
 
   /** "No pudimos entrar": closes the booking and takes the fee the customer signed for. */
@@ -202,6 +225,8 @@ export function BookingsManager({ bookings, smsOn }: { bookings: Booking[]; smsO
         <tbody>
           {bookings.map((b) => {
             const invoice = invoiceLine(b);
+            const said = note?.ref === b.ref ? note : null;
+            const invoiceAction = invoice?.action ?? (said?.retry ? ('send-invoice' as const) : undefined);
             const change = b.policy?.lastChange ? changeLine(b.policy.lastChange, b.status) : null;
             return (
             <tr key={b.ref} className="border-b last:border-0">
@@ -218,7 +243,7 @@ export function BookingsManager({ bookings, smsOn }: { bookings: Booking[]; smsO
                     <span className="text-xs text-amber-600 dark:text-amber-400">Unclaimed</span>
                     <div className="flex gap-1">
                       <button
-                        onClick={() => patch(b.ref, { action: 're-offer' })}
+                        onClick={() => patch(b, { action: 're-offer' })}
                         disabled={busy === b.ref}
                         title="Send a new offer round to available pros"
                         className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs text-slate-600 hover:border-brand-300 hover:text-brand-700 disabled:opacity-50 dark:text-slate-300"
@@ -226,7 +251,7 @@ export function BookingsManager({ bookings, smsOn }: { bookings: Booking[]; smsO
                         {busy === b.ref ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />} Re-offer
                       </button>
                       <button
-                        onClick={() => patch(b.ref, { action: 'force-assign' })}
+                        onClick={() => patch(b, { action: 'force-assign' })}
                         disabled={busy === b.ref}
                         title="Override the marketplace and assign the best available pro"
                         className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs text-slate-600 hover:border-brand-300 hover:text-brand-700 disabled:opacity-50 dark:text-slate-300"
@@ -265,6 +290,15 @@ export function BookingsManager({ bookings, smsOn }: { bookings: Booking[]; smsO
                       <Link2 className="h-3 w-3" /> Enlace
                     </button>
                   )}
+                  {b.policy?.fee?.state === 'unclear' && (
+                    <button
+                      onClick={() => patch(b, { action: 'check-fee' })}
+                      disabled={busy === b.ref}
+                      className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] text-slate-600 disabled:opacity-50 dark:text-slate-300"
+                    >
+                      <Search className="h-3 w-3" /> Mirar en Stripe
+                    </button>
+                  )}
                   {b.policy?.noShowOpen && (
                     <button
                       onClick={() => noShow(b)}
@@ -275,7 +309,7 @@ export function BookingsManager({ bookings, smsOn }: { bookings: Booking[]; smsO
                     </button>
                   )}
                 </div>
-                {note?.ref === b.ref && note.at === 'policy' && <span className="mt-1 block text-slate-500">{note.text}</span>}
+                {said?.at === 'policy' && <span className="mt-1 block text-slate-500">{said.text}</span>}
               </td>
               <td className="p-4">
                 <span className={`rounded-full px-2.5 py-0.5 text-xs ${STATUS_STYLES[b.status] ?? STATUS_STYLES.PENDING}`}>{b.status}</span>
@@ -295,21 +329,21 @@ export function BookingsManager({ bookings, smsOn }: { bookings: Booking[]; smsO
                       {invoice.text}
                     </span>
                   )}
-                  {invoice?.action && (
+                  {invoiceAction && (
                     <button
-                      onClick={() => patch(b.ref, { action: invoice.action })}
+                      onClick={() => patch(b, { action: invoiceAction })}
                       disabled={busy === b.ref}
                       className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] text-slate-600 disabled:opacity-50 dark:text-slate-300"
                     >
                       {busy === b.ref ? <Loader2 className="h-3 w-3 animate-spin" /> : <FileText className="h-3 w-3" />}{' '}
-                      {invoice.action === 'send-invoice' ? 'Mandar la factura' : 'Anular la factura'}
+                      {invoiceAction === 'send-invoice' ? 'Mandar la factura' : 'Anular la factura'}
                     </button>
                   )}
-                  {note?.ref === b.ref && note.at === 'status' && (
+                  {said?.at === 'status' && (
                     <span className="block text-slate-500" role="status">
-                      {note.text}{' '}
-                      {note.link && (
-                        <a href={note.link} target="_blank" rel="noopener noreferrer" className="break-all font-medium text-brand-700 underline dark:text-brand-300">
+                      {said.text}{' '}
+                      {said.link && (
+                        <a href={said.link} target="_blank" rel="noopener noreferrer" className="break-all font-medium text-brand-700 underline dark:text-brand-300">
                           Abrir la factura
                         </a>
                       )}

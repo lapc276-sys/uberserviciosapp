@@ -16,6 +16,7 @@ import {
   cardFromSetupSession,
   chargeLateFee,
   createCardSetupSession,
+  findLateFee,
   invoiceLateFee,
   stripeEnabled,
   withdrawInvoice,
@@ -136,6 +137,21 @@ function langOf(view: Pick<BookingView, 'signature'>, fallback: Lang = 'en'): La
 
 function hoursRounded(hours: number | null): number | undefined {
   return hours === null ? undefined : Math.round(hours * 100) / 100;
+}
+
+/**
+ * One of the things that follow once a booking is saved with its new status.
+ * One that fails is logged and the rest still happen: the booking already says
+ * cancelled, so nobody gets to press it again, and a cleaner must not travel
+ * because a row could not be written.
+ */
+async function attempt<T>(ref: string, what: string, step: () => Promise<T>): Promise<T | null> {
+  try {
+    return await step();
+  } catch (err) {
+    console.error(`[bookings] ${what}`, ref, err);
+    return null;
+  }
 }
 
 // ── Signing ─────────────────────────────────────────────────────────────────
@@ -336,6 +352,64 @@ async function collectLateFee(
 }
 
 /**
+ * How long a charge may still be on its way. Asked sooner, Stripe having none
+ * could mean "not yet".
+ */
+const CHARGE_SETTLED_MS = 10 * 60_000;
+
+/**
+ * `unknown`: still nobody can say. `settled`: there was nothing in doubt.
+ */
+export type FeeCheck = 'charged' | 'not-charged' | 'unknown' | 'settled';
+
+/**
+ * What became of a fee in doubt (`unclear`): the owner's «Mirar en Stripe».
+ * It only asks. Found charged, it is written down as charged; refused, or
+ * never there, as not collected, for the owner to settle with the customer —
+ * who was told they would hear, so they are written to either way.
+ */
+export async function checkUnclearFee(ref: string, now = new Date()): Promise<FeeCheck> {
+  const view = await bookingView(ref, now);
+  if (view?.fee?.state !== 'unclear') return 'settled';
+  const { booking, card, changes } = view;
+  const { feeCents: cents, createdAt } = view.fee.change;
+  if (!stripeEnabled() || !card || cents === undefined) return 'unknown';
+
+  const found = await attempt(ref, 'could not look up the late fee', async () => ({ charge: await findLateFee(ref, card.customerId) }));
+  if (!found) return 'unknown';
+  const charge = found.charge;
+  if (!charge && now.getTime() - Date.parse(createdAt) < CHARGE_SETTLED_MS) return 'unknown';
+
+  const charged = charge?.status === 'charged';
+  await addBookingChange({
+    bookingRef: ref,
+    kind: charged ? 'fee_charged' : 'fee_failed',
+    by: 'owner',
+    feeCents: cents,
+    stripeCustomer: card.customerId,
+    stripeRef: charged ? charge.id : undefined,
+    detail: charged ? card.label : `card: ${charge?.status === 'refused' ? charge.reason : 'Stripe has no charge'}`,
+  });
+  // On again since: "your cleaning is cancelled" is not what to write now.
+  if (booking.status === 'CANCELED') {
+    const noShow = [...changes].reverse().find((c) => c.kind === 'cancel' || c.kind === 'no_show')?.kind === 'no_show';
+    const { subject, html } = bookingChangeEmail({
+      lang: langOf(view),
+      name: booking.customerName,
+      ref,
+      serviceName: booking.serviceName,
+      kind: noShow ? 'no_show' : 'canceled',
+      date: booking.date,
+      time: booking.time,
+      fee: charged ? { cents, state: 'charged', cardLabel: card.label } : { cents, state: 'failed' },
+      manageUrl: manageUrl(ref),
+    });
+    await sendEmail({ to: booking.customerEmail, subject, html });
+  }
+  return charged ? 'charged' : 'not-charged';
+}
+
+/**
  * The booking's invoice (invoice.ts), once the booking is cancelled: taken back
  * if nobody paid it, so Stripe stops asking for the money; written down for
  * the owner if it was already paid. Nothing is refunded on its own — the owner
@@ -353,7 +427,12 @@ export async function settleBookingInvoice(ref: string): Promise<boolean> {
     // the customer paid; and an old invoice that went out empty says PAID,
     // because Stripe closes a $0 invoice as paid.
     let paid = invoice.status === 'PAID';
-    if (invoice.stripeId && (stripeEnabled() || !paid)) paid = (await withdrawInvoice(invoice.stripeId)) === 'paid';
+    if (invoice.stripeId && (stripeEnabled() || !paid)) {
+      const left = await withdrawInvoice(invoice.stripeId);
+      // One this Stripe account has never heard of was made in another: what
+      // is written down is all there is to go by.
+      if (left !== 'missing') paid = left === 'paid';
+    }
     if (paid) {
       if (invoice.status !== 'PAID') {
         await createInvoice({ ref, amount: invoice.amount, stripeId: invoice.stripeId ?? undefined, status: 'PAID' });
@@ -419,7 +498,7 @@ export async function moveBooking(
   });
 
   const { notifyAssignedPro } = await import('../dispatch');
-  await notifyAssignedPro(booking, { kind: 'moved', ...slot }).catch((err) => console.error('[bookings] pro notice', err));
+  await attempt(ref, 'pro notice', () => notifyAssignedPro(booking, { kind: 'moved', ...slot }));
   const { subject, html } = bookingChangeEmail({
     lang: langOf(view),
     name: booking.customerName,
@@ -461,7 +540,9 @@ export async function cancelBooking(
   if (cancel.kind === 'fee' && input.feeShown !== fee) return { ok: false, error: 'confirm-fee', feeCents: fee };
 
   await updateBookingStatus(ref, 'CANCELED');
-  await expireOffers(ref);
+  await attempt(ref, 'offers not withdrawn', () => expireOffers(ref));
+  const { notifyAssignedPro } = await import('../dispatch');
+  await attempt(ref, 'pro notice', () => notifyAssignedPro(booking, { kind: 'canceled', by: 'customer' }));
   await addBookingChange({
     bookingRef: ref,
     kind: 'cancel',
@@ -472,9 +553,6 @@ export async function cancelBooking(
     late: cancel.kind === 'fee',
     feeCents: fee ?? undefined,
   });
-
-  const { notifyAssignedPro } = await import('../dispatch');
-  await notifyAssignedPro(booking, { kind: 'canceled', by: 'customer' }).catch((err) => console.error('[bookings] pro notice', err));
 
   const lang = langOf(view);
   const notice = fee !== null ? await collectLateFee(booking, fee, view.changes, lang) : null;
@@ -494,6 +572,12 @@ export async function cancelBooking(
   return { ok: true, late: cancel.kind === 'fee', fee: notice };
 }
 
+/** How long after its start a job can still have somebody late for it, or inside. */
+const PRO_MAY_BE_THERE_HOURS = 4;
+
+/** Whether whoever had the job knows. Null when there is nobody to tell. */
+export type ProNotice = 'told' | 'not-told' | null;
+
 /**
  * The owner sets a booking's status from the panel. Two of them are more than
  * a word in a column:
@@ -504,31 +588,41 @@ export async function cancelBooking(
  *     (cancelBooking) or leaves the cleaner outside (markNoShow), and this
  *     says neither.
  *   - Back from CANCELED, whoever was told not to go is told it is on again.
+ *
+ * Answers whether they really were told, for the panel to say who has to be
+ * called.
  */
-export async function setStatusByOwner(booking: BookingRecord, status: BookingState, now = new Date()): Promise<void> {
-  if (booking.status === status) return;
-  await updateBookingStatus(booking.ref, status);
+export async function setStatusByOwner(booking: BookingRecord, status: BookingState, now = new Date()): Promise<ProNotice> {
+  const { ref } = booking;
+  if (booking.status === status) return null;
+  await updateBookingStatus(ref, status);
   const reopened = booking.status === 'CANCELED' && (status === 'PENDING' || status === 'SCHEDULED');
-  if (status !== 'CANCELED' && !reopened) return;
+  if (status !== 'CANCELED' && !reopened) return null;
 
-  if (!reopened) await expireOffers(booking.ref);
   const hours = hoursBeforeBooking(booking, now);
-  await addBookingChange({
-    bookingRef: booking.ref,
-    kind: reopened ? 'reopen' : 'cancel',
-    by: 'owner',
-    fromDate: booking.date,
-    fromTime: booking.time,
-    hoursBefore: hoursRounded(hours),
-  });
-  // Only for a job that is still ahead.
-  if (hours === null || hours > 0) {
+  if (!reopened) await attempt(ref, 'offers not withdrawn', () => expireOffers(ref));
+  await attempt(ref, 'change not written down', () =>
+    addBookingChange({
+      bookingRef: ref,
+      kind: reopened ? 'reopen' : 'cancel',
+      by: 'owner',
+      fromDate: booking.date,
+      fromTime: booking.time,
+      hoursBefore: hoursRounded(hours),
+    }),
+  );
+
+  let pro: ProNotice = null;
+  const over = booking.status === 'COMPLETED' || (hours !== null && hours <= -PRO_MAY_BE_THERE_HOURS);
+  if (booking.proId && !over) {
     const { notifyAssignedPro } = await import('../dispatch');
-    await notifyAssignedPro(booking, reopened ? { kind: 'reopened' } : { kind: 'canceled', by: 'owner' }).catch((err) =>
-      console.error('[bookings] pro notice', err),
+    const told = await attempt(ref, 'pro notice', () =>
+      notifyAssignedPro(booking, reopened ? { kind: 'reopened' } : { kind: 'canceled', by: 'owner' }),
     );
+    pro = told ? 'told' : 'not-told';
   }
-  if (!reopened) await settleBookingInvoice(booking.ref);
+  if (!reopened) await settleBookingInvoice(ref);
+  return pro;
 }
 
 // ── The cleaner could not get in ────────────────────────────────────────────
@@ -548,7 +642,7 @@ export async function markNoShow(ref: string, now = new Date()): Promise<NoShowR
   if (signature.feeCents === null) return { ok: false, error: 'no-fee' };
 
   await updateBookingStatus(ref, 'CANCELED');
-  await expireOffers(ref);
+  await attempt(ref, 'offers not withdrawn', () => expireOffers(ref));
   await addBookingChange({
     bookingRef: ref,
     kind: 'no_show',

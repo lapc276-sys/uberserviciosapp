@@ -218,8 +218,9 @@ Desde ese momento:
   misma cantidad.
 
 Sin Stripe, el cargo queda anotado como pendiente en `/admin/bookings` para
-cobrarlo a mano. Si alguna vez dice **«en duda»**, mira en Stripe si se cobró
-antes de cobrarlo otra vez.
+cobrarlo a mano. Si alguna vez dice **«en duda»**, no lo cobres todavía: toca
+**«Mirar en Stripe»**. Te dice si se cobró o no, lo deja anotado y le escribe al
+cliente. No cobra nada.
 
 ### 4b. Activar pagos a los pros (Stripe Connect)
 

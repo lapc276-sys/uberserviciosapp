@@ -783,8 +783,12 @@ Todo está en `lib/bookings/`.
   - **Una respuesta perdida no es un rechazo.** Si Stripe no contesta, la
     tarjeta pudo cobrarse. Se repite con la misma clave (3 veces), luego se le
     pregunta qué tiene, y si tampoco, el cargo queda **«en duda»** y no se
-    pide nada más: el dueño lo mira en Stripe. Antes contaba como rechazo,
-    salía una factura, y el cliente podía pagar dos veces.
+    pide nada más. Antes contaba como rechazo, salía una factura, y el cliente
+    podía pagar dos veces.
+  - **«Mirar en Stripe»** (`checkUnclearFee`) resuelve la duda: solo pregunta,
+    nunca cobra. Anota si se cobró o no, y se lo escribe al cliente, a quien
+    se le dijo que se le diría. "Stripe no tiene ningún cargo" vale como «no se
+    cobró» solo pasados 10 minutos: antes puede venir en camino.
   - Sin Stripe, el cargo queda «pendiente» en `/admin/bookings`.
 - **Nada se edita** (`BookingChange`): cambios de fecha, cancelación, «no
   pudimos entrar», tarjeta y cobro son filas nuevas, como `QuoteEvent`.
@@ -807,6 +811,15 @@ Todo está en `lib/bookings/`.
     mismo, nunca cobra el cargo, y pregunta antes. Era solo una palabra en una
     columna: el limpiador iba, y la factura seguía viva. Volver a abrirla avisa
     al asignado. **Al cliente no se le avisa**, y el panel lo dice.
+  - **El panel dice si el SMS salió, no que va a salir.** Lo prometía antes de
+    mandarlo, y sin teléfono en la ficha no se enteraba nadie. Se avisa hasta 4
+    horas después de la hora (`PRO_MAY_BE_THERE_HOURS`, hipótesis): quien va
+    tarde todavía puede estar en camino.
+  - **Un paso que falla no detiene los demás** (`attempt`). La reserva ya dice
+    «cancelada», así que nadie puede volver a apretar para lo que faltó.
+  - Reabrirla no devuelve las ofertas. «Re-offer» las abre otra vez, también a
+    quien dijo que no: se les escribe que el trabajo es suyo si lo quieren, y el
+    enlace les decía que no era para ellos.
   - Si cambia la fecha, el trabajo sigue siendo suyo; si no le va, avisa.
     **Por decidir:** si debería volver solo al marketplace.
 - **El primer recordatorio llega dos días antes** (`remind48Sent`), a la misma
@@ -836,6 +849,12 @@ no entra en la factura.
   (`lib/bookings/invoice.ts`), en el mismo sitio que el pago al limpiador.
 - **Una vez por reserva.** Si ya existe, no se crea otra, y cada llamada a
   Stripe lleva una clave de idempotencia de la reserva.
+  - **Stripe repite un día su primera respuesta a cada clave, también un error
+    suyo**, y «Mandar la factura» fallaba hasta mañana. Cuando avisa de que está
+    repitiendo (`Idempotent-Replayed`), se pide otra vez con otra clave
+    (`invoiceStep`), siempre después de leer cómo quedó la factura.
+  - **Nunca en el cobro a la tarjeta ni en el pago a quien limpia**: ahí otra
+    clave es pagar dos veces.
 - **Primero la factura, después su línea dentro de ella**, luego se finaliza y
   al final **se manda** (`/send`). Una factura hecha por la API no avanza sola:
   sin `/send`, Stripe no le escribe a nadie, y el cliente nunca la recibía.
@@ -843,6 +862,8 @@ no entra en la factura.
 - **Se le pregunta a Stripe qué es la factura**; lo anotado no basta. Una vieja
   salió en $0, y a esas Stripe las llama «pagadas». Una anulada o en $0 se
   cambia por otra nueva, con otra clave: con la vieja, Stripe devuelve la vieja.
+  Una de antes del 23 dic se finalizó y nunca se mandó, aunque el registro diga
+  SENT: se reconoce porque no lleva `metadata[kind]`, y se manda.
 - **DRAFT es "el cliente no la tiene"**: sin Stripe, a medias, o hecha y sin
   correo. SENT solo se escribe cuando Stripe aceptó mandarla. El panel dice en
   qué quedó, con «Mandar la factura» o, si se canceló, «Anular la factura».
@@ -1356,6 +1377,9 @@ eso esta prueba va primero.
   vacíos (`NEXT_PUBLIC_CONTACT_PHONE`, `NEXT_PUBLIC_CONTACT_EMAIL`,
   `NEXT_PUBLIC_WHATSAPP`), y el SMS de cada reserva acababa en «call null».
   Para decir cómo contactar: `reachUs()` (`lib/contact.ts`).
+- **Una variable en blanco es una variable sin poner**: así vienen en
+  `.env.example`. Léelas con `||`, no con `??`. Con `??`, un `RESEND_FROM=` vacío
+  dejaba todos los correos sin remitente, y Resend los rechazaba.
 - **Para devolver a alguien a la app, `requestOrigin(req)`**
   (`lib/http-origin.ts`), nunca `new URL(req.url).origin`. Detrás de un proxy
   (Replit) ese es `0.0.0.0:3000`, y ahí caía quien volvía de guardar su tarjeta
@@ -1470,8 +1494,16 @@ factura, «no pudimos entrar») están en `tests/cancellation.test.ts`, y la
 factura del trabajo en `tests/booking-invoice.test.ts`. Los dos usan el Stripe
 falso de `tests/helpers/stripe.ts`, que **guarda estado**: una línea hecha
 fuera de la factura no aparece en ella, una clave repetida devuelve la primera
-respuesta, y una respuesta se puede perder después de cobrar. Un falso que
-contesta 200 a todo no ve ninguno de esos fallos.
+respuesta, una respuesta se puede perder después de cobrar, y Stripe puede
+decir que falló habiéndolo hecho. Un falso que contesta 200 a todo no ve ninguno
+de esos fallos. `tests/notices.test.ts` comprueba a quién se le avisa de verdad
+(SMS y correos, con un Twilio y un Resend falsos).
+
+**Los tests corren en memoria, y la app publicada, en Postgres.** Si tocas
+`lib/data.ts` o `lib/bookings/store.ts`, pasa los tests de reservas también
+contra una base local vacía: en una copia del proyecto, quita
+`delete process.env.DATABASE_URL` de cada test, haz `prisma db push` y crea ahí
+a `pro_maria` y `pro_carlos`. Lo que falle por leer la memoria no cuenta.
 
 `outcomes.spec.ts`, con el mismo login, recorre el tablero de resultados:
 - tocar «Book this clean» bajo un precio llega como «Quiso agendar», no como

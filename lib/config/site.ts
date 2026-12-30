@@ -38,9 +38,13 @@ export const site = {
   /** The one place the business actually works. */
   serviceArea: 'Brooklyn, NY',
 
-  /** Set these once they are real and reachable. Null until then. */
-  email: process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? null,
-  phone: process.env.NEXT_PUBLIC_CONTACT_PHONE ?? null,
+  /**
+   * Set these once they are real and reachable. Null until then, and null when
+   * the variable is there and blank, which is how .env.example has it: an
+   * empty address went out as every email's reply-to.
+   */
+  email: (process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? '').trim() || null,
+  phone: (process.env.NEXT_PUBLIC_CONTACT_PHONE ?? '').trim() || null,
 
   /**
    * WhatsApp number in international digits only, e.g. "13475551234".

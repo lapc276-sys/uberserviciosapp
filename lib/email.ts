@@ -46,7 +46,8 @@ export async function sendEmail({ to, subject, html, replyTo, marketing }: Email
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        from: process.env.RESEND_FROM ?? `${site.name} <onboarding@resend.dev>`,
+        // `||`: .env.example has it blank, and Resend refuses a blank sender.
+        from: process.env.RESEND_FROM?.trim() || `${site.name} <onboarding@resend.dev>`,
         to: [to],
         subject,
         html,

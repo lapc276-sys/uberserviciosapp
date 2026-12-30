@@ -4,7 +4,7 @@ import { createBooking, createInvoice, getBookingInvoice, updateBookingStatus } 
 import { settleBookingInvoice } from '../lib/bookings/actions';
 import { bookingInvoiceAmount, invoiceAfterService } from '../lib/bookings/invoice';
 import { lateFeeCents } from '../lib/bookings/policy';
-import { FakeStripe, withStripe } from './helpers/stripe';
+import { BROKEN, FakeStripe, withStripe } from './helpers/stripe';
 
 /**
  * The booking's invoice (owner's decision, 23 dec 2026; lib/bookings/invoice.ts):
@@ -61,6 +61,7 @@ test('a finished job gets one invoice, with its line on it, and by email', async
   assert.deepEqual(stripe.asked, [
     'POST /customers',
     'POST /invoices',
+    'GET /invoices/in_2',
     'POST /invoiceitems',
     'POST /invoices/in_2/finalize',
     // An invoice made through the API stays in Stripe until this one.
@@ -69,8 +70,10 @@ test('a finished job gets one invoice, with its line on it, and by email', async
   const made = stripe.invoices.get('in_2')!;
   assert.deepEqual([made.status, made.total, made.emails], ['open', 14000, 1]);
   assert.equal(stripe.to('/invoices')[0].body.get('collection_method'), 'send_invoice');
-  // Every call carries a key, so a retry is the same invoice and not a second one.
-  assert.ok(stripe.calls.every((c) => c.key !== null), stripe.calls.map((c) => c.key).join(', '));
+  // Every call that makes something carries a key, so a retry is the same
+  // invoice and not a second one.
+  const posted = stripe.calls.filter((c) => c.method === 'POST');
+  assert.ok(posted.every((c) => c.key !== null), posted.map((c) => c.key).join(', '));
   assert.deepEqual(await getBookingInvoice(b.ref), { stripeId: 'in_2', status: 'SENT', amount: 14000 });
 });
 
@@ -135,6 +138,34 @@ test('an old invoice that went out empty, or was voided, is replaced by one with
   }
 });
 
+test('when the replacement fails, the record says there is no invoice, and the next try makes it', async () => {
+  const b = await booking();
+  await createInvoice({ ref: b.ref, amount: 16000, stripeId: 'in_old', status: 'PAID' });
+  let failing = true;
+  const stripe = new FakeStripe((call) => (failing && call.method === 'POST' ? 'down' : undefined));
+  stripe.has({ id: 'in_old', status: 'paid', total: 0 });
+  await withStripe(stripe, async () => {
+    assert.deepEqual(await invoiceAfterService(b), { status: 'failed' });
+    // Left as PAID, the panel had no button to try again with.
+    assert.equal((await getBookingInvoice(b.ref))?.status, 'VOID');
+    failing = false;
+    assert.deepEqual(await invoiceAfterService(b), { status: 'sent', amount: 160, hostedUrl: page('in_2'), email: 'sent' });
+  });
+  assert.deepEqual(await getBookingInvoice(b.ref), { stripeId: 'in_2', status: 'SENT', amount: 16000 });
+});
+
+test('one from before 23 dec was finalized and never emailed, whatever its record says: it goes out now, once', async () => {
+  const b = await booking();
+  await createInvoice({ ref: b.ref, amount: 16000, stripeId: 'in_old', status: 'SENT' });
+  const stripe = new FakeStripe();
+  stripe.has({ id: 'in_old', status: 'open', total: 16000, metadata: {} });
+  await withStripe(stripe, async () => {
+    assert.deepEqual(await invoiceAfterService(b), { status: 'sent', amount: 160, hostedUrl: page('in_old'), email: 'sent' });
+    await invoiceAfterService(b);
+  });
+  assert.deepEqual([...stripe.invoices.values()].map((i) => [i.id, i.total, i.emails]), [['in_old', 16000, 1]]);
+});
+
 test('voided with its booking, and the job done after all: a new one, not the voided one again', async () => {
   const b = await booking();
   const stripe = new FakeStripe();
@@ -183,6 +214,36 @@ test('stopped halfway, the next try finishes that invoice instead of starting an
         assert.deepEqual(again, { status: 'sent', amount: 160, hostedUrl: page('in_2'), email: 'sent' }, `${step} ${fault}`);
       });
       assert.deepEqual([...stripe.invoices.values()].map((i) => [i.total, i.emails]), [[16000, 1]], `${step} ${fault}`);
+    }
+  }
+});
+
+test('an error of Stripe’s own, which it repeats for a day, does not hold the invoice back until tomorrow', async () => {
+  for (const step of ['/customers', '/invoices', '/invoiceitems', '/finalize', '/send']) {
+    // It did nothing, or it did it all the same: Stripe says it can be either.
+    for (const fault of [BROKEN, 'broken'] as const) {
+      const name = `${step} ${fault === 'broken' ? 'done' : 'not done'}`;
+      const b = await booking();
+      let first = true;
+      const stripe = new FakeStripe((call) => {
+        if (!first || call.method !== 'POST' || !call.path.endsWith(step)) return undefined;
+        first = false;
+        return fault;
+      });
+      const outcome = async () => {
+        const said = await invoiceAfterService(b);
+        return said.status === 'sent' ? said.email : said.status;
+      };
+      await withStripe(stripe, async () => {
+        assert.equal(await outcome(), 'failed', name);
+        assert.equal(await outcome(), 'sent', name);
+      });
+      const out = [...stripe.invoices.values()].filter((i) => i.status !== 'draft');
+      // The worst that is left is the same email twice, or an empty draft that
+      // Stripe emails to nobody. Never two invoices, or one with two lines.
+      const emails = step === '/send' && fault === 'broken' ? 2 : 1;
+      assert.deepEqual(out.map((i) => [i.status, i.total, i.emails]), [['open', 16000, emails]], name);
+      assert.deepEqual(await getBookingInvoice(b.ref), { stripeId: out[0].id, status: 'SENT', amount: 16000 }, name);
     }
   }
 });
@@ -254,21 +315,24 @@ test('booking makes no invoice: the customer pays after the service', async () =
 
 test('an invoice that could not be voided with its booking can be tried again', async () => {
   const { changesFor } = await import('../lib/bookings/store');
-  const b = await booking();
-  await createInvoice({ ref: b.ref, amount: 16000, stripeId: 'in_open', status: 'SENT' });
-  await updateBookingStatus(b.ref, 'CANCELED');
-  let failing = true;
-  const stripe = new FakeStripe(() => (failing ? 'down' : undefined));
-  stripe.has({ id: 'in_open', status: 'open', total: 16000 });
-  await withStripe(stripe, async () => {
-    // Stripe did not answer: the customer can still be asked to pay, and the
-    // panel says so instead of "voided".
-    assert.equal(await settleBookingInvoice(b.ref), false);
-    assert.equal((await getBookingInvoice(b.ref))?.status, 'SENT');
-    failing = false;
-    assert.equal(await settleBookingInvoice(b.ref), true);
-  });
-  assert.equal(stripe.invoices.get('in_open')?.status, 'void');
-  assert.equal((await getBookingInvoice(b.ref))?.status, 'VOID');
-  assert.deepEqual((await changesFor(b.ref)).map((c) => c.kind), ['invoice_voided']);
+  // Stripe unreachable, unreachable at the last step, and failing on its side.
+  for (const [at, fault] of [['', 'down'], ['/void', 'down'], ['/void', BROKEN], ['/void', 'broken']] as const) {
+    const b = await booking();
+    await createInvoice({ ref: b.ref, amount: 16000, stripeId: 'in_open', status: 'SENT' });
+    await updateBookingStatus(b.ref, 'CANCELED');
+    let failing = true;
+    const stripe = new FakeStripe((call) => (failing && call.path.endsWith(at) ? fault : undefined));
+    stripe.has({ id: 'in_open', status: 'open', total: 16000 });
+    await withStripe(stripe, async () => {
+      // Stripe did not void it: the customer can still be asked to pay, and
+      // the panel says so instead of "voided".
+      assert.equal(await settleBookingInvoice(b.ref), false);
+      assert.equal((await getBookingInvoice(b.ref))?.status, 'SENT');
+      failing = false;
+      assert.equal(await settleBookingInvoice(b.ref), true);
+    });
+    assert.equal(stripe.invoices.get('in_open')?.status, 'void');
+    assert.equal((await getBookingInvoice(b.ref))?.status, 'VOID');
+    assert.deepEqual((await changesFor(b.ref)).map((c) => c.kind), ['invoice_voided']);
+  }
 });

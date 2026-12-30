@@ -7,12 +7,14 @@ import assert from 'node:assert/strict';
  * "Reply or call null." Nothing a customer reads may print an empty setting.
  */
 
-for (const key of ['NEXT_PUBLIC_CONTACT_PHONE', 'NEXT_PUBLIC_CONTACT_EMAIL', 'NEXT_PUBLIC_WHATSAPP', 'DATABASE_URL', 'TWILIO_ACCOUNT_SID', 'OPENAI_API_KEY']) {
-  delete process.env[key];
-}
+for (const key of ['DATABASE_URL', 'TWILIO_ACCOUNT_SID', 'OPENAI_API_KEY']) delete process.env[key];
+// Blank and not absent: that is what somebody who copies .env.example has.
+for (const key of ['NEXT_PUBLIC_CONTACT_PHONE', 'NEXT_PUBLIC_CONTACT_EMAIL', 'NEXT_PUBLIC_WHATSAPP', 'RESEND_FROM']) process.env[key] = '';
 process.env.RESEND_API_KEY = 're_fake';
 
 test('with nothing set, nobody is told to call null', async () => {
+  const { site } = await import('../lib/config/site');
+  assert.deepEqual([site.phone, site.email, site.whatsapp], [null, null, null], 'blank is not set');
   const { reachUs } = await import('../lib/contact');
   const { buildSystemPrompt, fallbackReply } = await import('../lib/assistant');
   const { reminderEmail, sendEmail } = await import('../lib/email');
@@ -51,7 +53,10 @@ test('with nothing set, nobody is told to call null', async () => {
   const sms = texts.find((t) => t.includes('[sms]') && t.includes('booked!'))!;
   assert.match(sms, /We'll remind you before\.$/);
   assert.equal(mails.length, 2);
-  for (const mail of mails) assert.ok(!('reply_to' in mail), 'no address, so no field');
+  for (const mail of mails) {
+    assert.ok(!('reply_to' in mail), 'no address, so no field');
+    assert.match(String(mail.from), /^\S.* <\S+@\S+>$/, 'and always a sender: Resend refuses the email without one');
+  }
 
   const reminder = reminderEmail({ name: 'Ana', serviceName: 'House Cleaning', date: '2027-01-15', time: '10:00 AM', when: '24h' });
   const read = [

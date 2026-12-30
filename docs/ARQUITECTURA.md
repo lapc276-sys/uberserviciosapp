@@ -284,7 +284,7 @@ pasos que obligan a abrir la puerta.
 | Política de cancelación: las reglas (24 h, 50 %, un cambio tardío gratis) y el texto que se firma | `lib/bookings/policy.ts` |
 | Política de cancelación: el interruptor, apagado hasta que un abogado lea el texto | `lib/bookings/signing.ts` (`CANCELLATION_SIGNATURE`) |
 | Firmas y cambios de cada reserva, sin editar nada (fecha, cancelación, «no pudimos entrar», tarjeta, cobro) | `lib/bookings/store.ts`, `BookingSignature` y `BookingChange` en `prisma/schema.prisma` |
-| Firmar, mover, cancelar (el cliente o el panel) y cobrar el cargo (tarjeta guardada → factura → pendiente, y «en duda» si Stripe no contesta) | `lib/bookings/actions.ts`, `lib/stripe.ts` |
+| Firmar, mover, cancelar (el cliente o el panel) y cobrar el cargo (tarjeta guardada → factura → pendiente, y «en duda» si Stripe no contesta, hasta que el dueño toca «Mirar en Stripe») | `lib/bookings/actions.ts`, `lib/stripe.ts` |
 | La reserva del cliente: su enlace firmado, cambiar la fecha o cancelar | `app/reserva/[ref]/page.tsx`, `components/booking/MyBooking.tsx`, `app/api/reserva/[ref]/*` |
 | La firma en el formulario de reserva | `components/booking/PolicySignature.tsx`, `components/booking/BookingForm.tsx`, `app/api/book/route.ts` |
 | La factura de la reserva: se manda al marcar el trabajo como hecho, una vez, con la promoción restada | `lib/bookings/invoice.ts`, `lib/stripe.ts` (`issueInvoice`), `app/api/admin/bookings/[ref]/route.ts` |

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { SESSION_COOKIE, verifySessionToken, can } from '@/lib/auth';
 import { getBookingByRef } from '@/lib/data';
 import { forceAssign, offerJob } from '@/lib/dispatch';
+import type { ProNotice } from '@/lib/bookings/actions';
 import type { AfterServiceInvoice } from '@/lib/bookings/invoice';
 
 export const runtime = 'nodejs';
@@ -18,8 +19,9 @@ const schema = z.object({
    * for when an offer round goes unclaimed and the customer needs coverage.
    * `send-invoice` tries again the invoice of a finished job that has none,
    * and `void-invoice` that of a cancelled one that Stripe still has open.
+   * `check-fee` asks Stripe what became of a late fee in doubt.
    */
-  action: z.enum(['re-offer', 'force-assign', 'send-invoice', 'void-invoice']).optional(),
+  action: z.enum(['re-offer', 'force-assign', 'send-invoice', 'void-invoice', 'check-fee']).optional(),
 });
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ ref: string }> }) {
@@ -38,10 +40,11 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ ref: s
 
   let payout: { paid: boolean; amount: number; reason?: string } | undefined;
   let invoice: AfterServiceInvoice | undefined;
+  let pro: ProNotice = null;
 
   if (parsed.data.status) {
     const { setStatusByOwner } = await import('@/lib/bookings/actions');
-    await setStatusByOwner(booking, parsed.data.status);
+    pro = await setStatusByOwner(booking, parsed.data.status);
 
     // Completing a job is what triggers the pro's earnings, and the
     // customer's invoice: they pay after the service. Both are idempotent, so
@@ -68,6 +71,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ ref: s
     if (booking.status !== 'CANCELED') return NextResponse.json({ error: 'not-cancelled' }, { status: 409 });
     const { settleBookingInvoice } = await import('@/lib/bookings/actions');
     if (!(await settleBookingInvoice(ref))) return NextResponse.json({ error: 'stripe' }, { status: 502 });
+  } else if (parsed.data.action === 'check-fee') {
+    const { checkUnclearFee } = await import('@/lib/bookings/actions');
+    return NextResponse.json({ ok: true, fee: await checkUnclearFee(ref) });
   } else if (parsed.data.action) {
     const dispatchInput = {
       ref,
@@ -81,13 +87,13 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ ref: s
     };
 
     if (parsed.data.action === 'force-assign') {
-      const pro = await forceAssign(dispatchInput);
-      return NextResponse.json({ ok: true, assignedTo: pro?.name ?? null });
+      const assigned = await forceAssign(dispatchInput);
+      return NextResponse.json({ ok: true, assignedTo: assigned?.name ?? null });
     }
 
     const result = await offerJob(dispatchInput);
     return NextResponse.json({ ok: true, offeredTo: result.offered.map((p) => p.name) });
   }
 
-  return NextResponse.json({ ok: true, payout, invoice });
+  return NextResponse.json({ ok: true, payout, invoice, pro });
 }

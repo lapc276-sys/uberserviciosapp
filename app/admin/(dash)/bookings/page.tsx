@@ -6,7 +6,6 @@ import { hoursBeforeBooking } from '@/lib/bookings/policy';
 import { signingEnabled } from '@/lib/bookings/signing';
 import { NO_SHOW_FROM_HOURS } from '@/lib/bookings/actions';
 import { bookingPath, bookingToken } from '@/lib/reports/link';
-import { isSmsConfigured } from '@/lib/sms';
 import { BookingsManager } from '@/components/admin/BookingsManager';
 
 export const metadata: Metadata = buildMetadata({ title: 'Bookings | Klaudy Admin', path: '/admin/bookings', noindex: true });
@@ -32,7 +31,6 @@ export default async function BookingsPage() {
         )}
       </div>
       <BookingsManager
-        smsOn={isSmsConfigured}
         bookings={bookings.map((b) => {
           const signature = signatures.get(b.ref) ?? null;
           const history = changes.get(b.ref) ?? [];
