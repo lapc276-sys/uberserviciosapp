@@ -787,7 +787,8 @@ Todo está en `lib/bookings/`.
     podía pagar dos veces.
   - **«Mirar en Stripe»** (`checkUnclearFee`) resuelve la duda: solo pregunta,
     nunca cobra. Anota si se cobró o no, y se lo escribe al cliente, a quien
-    se le dijo que se le diría.
+    se le dijo que se le diría. Si el correo no salió, o la reserva está abierta
+    otra vez, el panel dice que falta decírselo.
     - "Stripe no tiene ningún cargo" vale como «no se cobró» solo pasados 10
       minutos: antes puede venir en camino. Y mientras la cancelación pueda
       seguir en marcha (no hay `fee_unclear`), espera ese tiempo siempre: la
@@ -800,6 +801,8 @@ Todo está en `lib/bookings/`.
       cada rechazo se anota con su intento. Un cobro que entró cuenta siempre.
     - Sin tarjeta, mira la factura del cargo, que se anota (`fee_drafted`)
       antes de que pueda llegarle a nadie.
+    - Sin Stripe, y sin rastro de que lo hubo, nadie pudo cobrar: queda
+      «pendiente», no en duda para siempre.
   - Sin Stripe, el cargo queda «pendiente» en `/admin/bookings`.
 - **Nada se edita** (`BookingChange`): cambios de fecha, cancelación, «no
   pudimos entrar», tarjeta y cobro son filas nuevas, como `QuoteEvent`.
@@ -872,6 +875,9 @@ no entra en la factura.
     error (`Idempotent-Replayed`), se pide otra vez con otra clave
     (`invoiceStep`), siempre después de leer cómo quedó la factura. Eso puede
     crear otro cliente de Stripe, así que la clave de la factura lo nombra.
+  - **Antes de repetir la línea se vuelve a leer la factura.** Con dos clics a la
+    vez, los dos la leyeron vacía; si Stripe dijo que falló habiéndola puesto,
+    salía con dos líneas: el doble.
   - **Nunca en el cobro a la tarjeta ni en el pago a quien limpia**: ahí otra
     clave es pagar dos veces.
 - **Primero la factura, después su línea dentro de ella**, luego se finaliza y
@@ -884,9 +890,10 @@ no entra en la factura.
   Una de antes del 23 dic (no lleva `metadata[kind]`) nunca se mandó, aunque el
   registro diga SENT, y no resta la promoción: si nadie la pagó, se anula y sale
   otra con la cantidad de ahora.
-- **DRAFT es "el cliente no la tiene"**: sin Stripe, a medias, o hecha y sin
-  correo. SENT solo se escribe cuando Stripe aceptó mandarla. El panel dice en
-  qué quedó, con «Mandar la factura» o, si se canceló, «Anular la factura».
+- **DRAFT es "el cliente no la tiene"**: sin Stripe, a medias, hecha y sin
+  correo, o una vieja que Stripe todavía no dejó anular. SENT solo se escribe
+  cuando Stripe aceptó mandarla. El panel dice en qué quedó, con «Mandar la
+  factura» o, si se canceló, «Anular la factura».
 - **Con una clave de prueba, Stripe no manda correos**, aunque conteste que sí.
   El panel lo dice. Que el correo llega solo se ve con la clave real.
 - **La cantidad es la de antes** (el punto medio de la cotización) **menos la

@@ -366,16 +366,23 @@ async function collectLateFee(
 const FEE_SETTLED_MS = 10 * 60_000;
 
 /** What «Mirar en Stripe» found. `unknown`: still nobody can say. `settled`: there was nothing in doubt. */
-export type FeeCheck = 'charged' | 'invoiced' | 'paid' | 'not-charged' | 'unknown' | 'settled';
+export type FeeFound = 'charged' | 'invoiced' | 'paid' | 'owed' | 'not-charged' | 'unknown' | 'settled';
+
+export interface FeeCheck {
+  fee: FeeFound;
+  /** Whether the customer was written to about it. False: the owner has to tell them. */
+  told?: boolean;
+}
 
 type FeeRow = Pick<NewChange, 'stripeCustomer' | 'stripeRef' | 'detail'> & {
-  kind: 'fee_charged' | 'fee_invoiced' | 'fee_paid' | 'fee_failed';
+  kind: 'fee_charged' | 'fee_invoiced' | 'fee_paid' | 'fee_owed' | 'fee_failed';
 };
 
-const FEE_FOUND: Record<FeeRow['kind'], FeeCheck> = {
+const FEE_FOUND: Record<FeeRow['kind'], FeeFound> = {
   fee_charged: 'charged',
   fee_invoiced: 'invoiced',
   fee_paid: 'paid',
+  fee_owed: 'owed',
   fee_failed: 'not-charged',
 };
 
@@ -410,47 +417,55 @@ async function feeInStripe(ref: string, doubt: ChangeRecord, changes: ChangeReco
  */
 export async function checkUnclearFee(ref: string, now = new Date()): Promise<FeeCheck> {
   const view = await bookingView(ref, now);
-  if (view?.fee?.state !== 'unclear') return 'settled';
+  if (view?.fee?.state !== 'unclear') return { fee: 'settled' };
   const { booking, changes } = view;
   const doubt = view.fee.change;
   const { feeCents: cents } = doubt;
-  if (!stripeEnabled() || cents === undefined) return 'unknown';
+  if (cents === undefined) return { fee: 'unknown' };
 
   // Only `fee_unclear` says the cancellation is done with the fee. With any
   // other row it may be collecting it right now, and it writes its own answer.
   const over = now.getTime() - Date.parse(doubt.createdAt) >= FEE_SETTLED_MS;
-  if (!over && doubt.kind !== 'fee_unclear') return 'unknown';
-  const found = await attempt(ref, 'could not look up the late fee', async () => ({ row: await feeInStripe(ref, doubt, changes) }));
-  if (!found || (!found.row && !over)) return 'unknown';
-  const row: FeeRow = found.row ?? { kind: 'fee_failed', detail: 'Stripe has nothing for it' };
+  if (!over && doubt.kind !== 'fee_unclear') return { fee: 'unknown' };
+  let row: FeeRow;
+  if (stripeEnabled()) {
+    const found = await attempt(ref, 'could not look up the late fee', async () => ({ row: await feeInStripe(ref, doubt, changes) }));
+    if (!found || (!found.row && !over)) return { fee: 'unknown' };
+    row = found.row ?? { kind: 'fee_failed', detail: 'Stripe has nothing for it' };
+  } else {
+    // It was there then, and cannot be asked now. If it never was, nobody can
+    // have charged anything: it is owed, as collectLateFee would have said.
+    if (view.card || doubt.kind === 'fee_unclear' || doubt.kind === 'fee_drafted') return { fee: 'unknown' };
+    row = { kind: 'fee_owed', detail: 'Stripe is not configured' };
+  }
 
   // Pressed twice: the first one has answered, and written to the customer.
-  if (feeState(await changesFor(ref))?.change.id !== doubt.id) return 'settled';
+  if (feeState(await changesFor(ref))?.change.id !== doubt.id) return { fee: 'settled' };
   await addBookingChange({ bookingRef: ref, by: 'owner', feeCents: cents, ...row });
 
-  // Not to somebody who paid it, who knows. Nor for a booking that is on again:
-  // "your cleaning is cancelled" is not what to write now.
-  if (row.kind !== 'fee_paid' && booking.status === 'CANCELED') {
-    const noShow = [...changes].reverse().find((c) => c.kind === 'cancel' || c.kind === 'no_show')?.kind === 'no_show';
-    const { subject, html } = bookingChangeEmail({
-      lang: langOf(view),
-      name: booking.customerName,
-      ref,
-      serviceName: booking.serviceName,
-      kind: noShow ? 'no_show' : 'canceled',
-      date: booking.date,
-      time: booking.time,
-      fee:
-        row.kind === 'fee_charged'
-          ? { cents, state: 'charged', cardLabel: row.detail }
-          : row.kind === 'fee_invoiced'
-            ? { cents, state: 'invoiced', invoiceUrl: row.detail }
-            : { cents, state: 'failed' },
-      manageUrl: manageUrl(ref),
-    });
-    await sendEmail({ to: booking.customerEmail, subject, html });
-  }
-  return FEE_FOUND[row.kind];
+  const fee = FEE_FOUND[row.kind];
+  // Who paid it knows.
+  if (row.kind === 'fee_paid') return { fee };
+  // On again: "your cleaning is cancelled" is not what to write now.
+  if (booking.status !== 'CANCELED') return { fee, told: false };
+  const noShow = [...changes].reverse().find((c) => c.kind === 'cancel' || c.kind === 'no_show')?.kind === 'no_show';
+  const { subject, html } = bookingChangeEmail({
+    lang: langOf(view),
+    name: booking.customerName,
+    ref,
+    serviceName: booking.serviceName,
+    kind: noShow ? 'no_show' : 'canceled',
+    date: booking.date,
+    time: booking.time,
+    fee:
+      row.kind === 'fee_charged'
+        ? { cents, state: 'charged', cardLabel: row.detail }
+        : row.kind === 'fee_invoiced'
+          ? { cents, state: 'invoiced', invoiceUrl: row.detail }
+          : { cents, state: row.kind === 'fee_owed' ? 'owed' : 'failed' },
+    manageUrl: manageUrl(ref),
+  });
+  return { fee, told: (await sendEmail({ to: booking.customerEmail, subject, html })) === 'sent' };
 }
 
 /**

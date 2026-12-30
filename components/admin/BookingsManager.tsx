@@ -4,7 +4,7 @@ import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { UserPlus, Loader2, Send, Link2, DoorClosed, FileText, Search } from 'lucide-react';
 import { formatCurrency } from '@/lib/utils';
-import type { FeeCheck, ProNotice } from '@/lib/bookings/actions';
+import type { FeeCheck, FeeFound, ProNotice } from '@/lib/bookings/actions';
 import type { AfterServiceInvoice } from '@/lib/bookings/invoice';
 
 interface Booking {
@@ -85,14 +85,19 @@ function invoiceLine(b: Booking): { text: string; action?: 'send-invoice' | 'voi
 const NO_ANSWER = 'Sin conexión. Mira cómo quedó antes de probar otra vez.';
 
 /** What Stripe said about a fee in doubt («Mirar en Stripe»). */
-const FEE_CHECK: Record<FeeCheck, string> = {
+const FEE_FOUND: Record<FeeFound, string> = {
   charged: 'Stripe dice que sí se cobró. Queda anotado.',
   invoiced: 'Hay una factura por el cargo, todavía sin pagar. Queda anotado.',
   paid: 'El cliente ya pagó la factura del cargo. Queda anotado.',
+  owed: 'Stripe no está configurado, así que nadie lo cobró. Queda pendiente: cóbralo a mano.',
   'not-charged': 'Stripe dice que no se cobró. Queda como cargo sin cobrar.',
   unknown: 'Todavía no se sabe. Prueba otra vez en unos minutos, o búscalo en Stripe.',
   settled: 'Este cargo ya no estaba en duda.',
 };
+
+function feeNote({ fee, told }: FeeCheck): string {
+  return `${FEE_FOUND[fee]}${told === false ? ' Al cliente no le llegó ningún correo: díselo tú.' : ''}`;
+}
 
 /**
  * What came of making the invoice, in words. `link`: the customer does not have
@@ -161,13 +166,12 @@ export function BookingsManager({ bookings }: { bookings: Booking[] }) {
       });
       const data = (await res.json().catch(() => ({}))) as {
         invoice?: AfterServiceInvoice;
-        fee?: FeeCheck;
         pro?: ProNotice | null;
         error?: string;
-      };
+      } & Partial<FeeCheck>;
       if (!res.ok) setNote({ ref, at: 'status', text: REFUSED[data.error ?? ''] ?? 'No se pudo guardar. Prueba otra vez.' });
       else if (data.invoice) setNote({ ref, at: 'status', ...invoiceNote(data.invoice) });
-      else if (data.fee) setNote({ ref, at: 'policy', text: FEE_CHECK[data.fee] });
+      else if (data.fee) setNote({ ref, at: 'policy', text: feeNote({ fee: data.fee, told: data.told }) });
       // Said after it happened, not promised before: no phone on file or SMS
       // not set up look the same from here until somebody turns up at the door.
       else if (data.pro) setNote({ ref, at: 'status', text: proNote(data.pro) });

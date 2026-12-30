@@ -176,20 +176,21 @@ test('the customer hears what became of a fee in doubt: they were told they woul
 
   const paid = await inDoubt();
   const yes = await sending(() => checkUnclearFee(paid), { stripe: charged(paid) });
-  assert.deepEqual([yes.answer, yes.mails.map((m) => m.to)], ['charged', ['ana@example.com']]);
+  assert.deepEqual([yes.answer, yes.mails.map((m) => m.to)], [{ fee: 'charged', told: true }, ['ana@example.com']]);
   assert.match(yes.mails[0].html, /Se cobró el cargo de \$62\.50 a tu tarjeta \(visa 4242\)/);
 
   const unpaid = await inDoubt();
   const no = await sending(() => checkUnclearFee(unpaid, new Date(Date.now() + 11 * 60_000)));
-  assert.equal(no.answer, 'not-charged');
+  assert.deepEqual(no.answer, { fee: 'not-charged', told: true });
   assert.match(no.mails[0].html, /El cargo es de \$62\.50\. Te contactaremos para cobrarlo\./);
 
   // Nothing new to say, and nothing said.
   const still = await inDoubt();
   assert.deepEqual((await sending(() => checkUnclearFee(still))).mails, []);
 
-  // The booking is on again: no email that says it is cancelled.
+  // The booking is on again: no email that says it is cancelled, so the panel
+  // says that nobody has told them.
   await updateBookingStatus(still, 'SCHEDULED');
   const on = await sending(() => checkUnclearFee(still), { stripe: charged(still) });
-  assert.deepEqual([on.answer, on.mails], ['charged', []]);
+  assert.deepEqual([on.answer, on.mails], [{ fee: 'charged', told: false }, []]);
 });

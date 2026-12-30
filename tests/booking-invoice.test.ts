@@ -265,6 +265,40 @@ test('an error, which Stripe repeats for a day, does not hold the invoice back u
   }
 });
 
+test('two at once, and Stripe saying it failed with a line it did put on: still one line', async () => {
+  const b = await booking();
+  let first = true;
+  const stripe = new FakeStripe((call) => {
+    if (!first || call.path !== '/invoiceitems') return undefined;
+    first = false;
+    return 'broken';
+  });
+  const said = await withStripe(stripe, () => Promise.all([invoiceAfterService(b), invoiceAfterService(b)]));
+  assert.deepEqual(said.map((s) => s.status), ['failed', 'sent']);
+  assert.deepEqual([...stripe.invoices.values()].map((i) => [i.status, i.total, i.emails]), [['open', 16000, 1]]);
+  assert.equal((await getBookingInvoice(b.ref))?.status, 'SENT');
+});
+
+test('an old invoice that Stripe will not take back does not go on reading as sent', async () => {
+  // One from before 23 dec, which was never emailed. The page forgets the
+  // button after a reload: what is written down has to offer it.
+  const b = await booking({ discount: 20 });
+  await createInvoice({ ref: b.ref, amount: 16000, stripeId: 'in_old', status: 'SENT' });
+  let down = true;
+  const stripe = new FakeStripe((call) => (down && call.path.endsWith('/void') ? 'down' : undefined));
+  stripe.has({ id: 'in_old', status: 'open', total: 16000, metadata: {} });
+  await withStripe(stripe, async () => {
+    assert.equal((await invoiceAfterService(b)).status, 'failed');
+    assert.deepEqual(await getBookingInvoice(b.ref), { stripeId: 'in_old', status: 'DRAFT', amount: 16000 });
+    down = false;
+    assert.equal((await invoiceAfterService(b)).status, 'sent');
+  });
+  assert.equal(stripe.invoices.get('in_old')?.status, 'void');
+  const now = await getBookingInvoice(b.ref);
+  assert.deepEqual([now?.status, now?.amount], ['SENT', 14000]);
+  assert.notEqual(now?.stripeId, 'in_old');
+});
+
 test('two errors of Stripe’s in a row, a minute apart, do not hold it back either', async (t) => {
   const b = await booking();
   // The first try fails at the customer, the second at the invoice. By the

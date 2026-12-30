@@ -454,7 +454,7 @@ test('a fee in doubt is settled by asking Stripe, and looking never charges anyt
     const stripe = new FakeStripe(() => (has ? undefined : 'down'));
     for (const i of has ?? []) stripe.intents.push({ ...i, metadata: { ...i.metadata, ref: booking.ref } });
     const at = new Date(Date.now() + minutes * 60_000);
-    await withStripe(stripe, async () => assert.equal(await checkUnclearFee(booking.ref, at), said, name));
+    await withStripe(stripe, async () => assert.equal((await checkUnclearFee(booking.ref, at)).fee, said, name));
     assert.deepEqual(stripe.asked, ['GET /payment_intents'], name);
     const changes = await changesFor(booking.ref);
     assert.equal(feeState(changes)?.state, state, name);
@@ -474,7 +474,7 @@ test('a fee in doubt is settled by asking Stripe, and looking never charges anyt
   // Nothing in doubt, nothing to ask.
   const booking = await bookSigned(72);
   const stripe = new FakeStripe();
-  await withStripe(stripe, async () => assert.equal(await checkUnclearFee(booking.ref), 'settled'));
+  await withStripe(stripe, async () => assert.equal((await checkUnclearFee(booking.ref)).fee, 'settled'));
   assert.deepEqual(stripe.asked, []);
 });
 
@@ -531,7 +531,7 @@ test('a fee in doubt is looked for where it was charged, not under a card saved 
     await cancelBooking(ref, { feeShown: 6250 });
     const stripe = new FakeStripe();
     stripe.intents.push(lateFeeOf(ref));
-    await withStripe(stripe, async () => assert.equal(await checkUnclearFee(ref, later(11)), 'charged'));
+    await withStripe(stripe, async () => assert.equal((await checkUnclearFee(ref, later(11))).fee, 'charged'));
     assert.equal(stripe.to('/payment_intents')[0].query.get('customer'), 'cus_card');
     const row = feeState(await changesFor(ref))!.change;
     assert.deepEqual([row.stripeCustomer, row.detail], ['cus_card', 'visa 4242'], 'the card that was charged');
@@ -554,7 +554,7 @@ test('a refusal of an earlier cancellation is not the answer to a later one', as
         assert.ok(first.ok && first.fee?.state === 'failed', name);
       } else {
         stripe.intents.push({ ...lateFeeOf(ref), id: 'pi_old', status: 'requires_payment_method' });
-        assert.equal(await checkUnclearFee(ref, later(11)), 'not-charged', name);
+        assert.equal((await checkUnclearFee(ref, later(11))).fee, 'not-charged', name);
       }
 
       // On again, and cancelled late another day. This time no answer gets
@@ -566,13 +566,13 @@ test('a refusal of an earlier cancellation is not the answer to a later one', as
       const second = await cancelBooking(ref, { feeShown: 6250 });
       assert.ok(second.ok && second.fee?.state === 'unclear', `${name}: ${JSON.stringify(second)}`);
       assert.ok(!stripe.asked.slice(before).some((a) => a.includes('invoice')), `${name}: no invoice on top of a charge that may go through`);
-      assert.equal(await checkUnclearFee(ref, later(1)), 'unknown', name);
+      assert.equal((await checkUnclearFee(ref, later(1))).fee, 'unknown', name);
 
       // It had gone through. Or the owner tried the old one again in Stripe,
       // and that went through: paid is paid, whatever was written about it.
       if (ref === written.ref) stripe.intents.push({ ...lateFeeOf(ref), id: 'pi_new' });
       else stripe.intents[0].status = 'succeeded';
-      assert.equal(await checkUnclearFee(ref, later(1)), 'charged', name);
+      assert.equal((await checkUnclearFee(ref, later(1))).fee, 'charged', name);
       assert.equal(feeState(await changesFor(ref))?.change.stripeRef, ref === written.ref ? 'pi_new' : 'pi_old', name);
     });
   }
@@ -587,7 +587,7 @@ test('looking does not get ahead of a cancellation that is still running', async
   await withStripe(stripe, async () => {
     // Charged already, but the cancellation is about to say so itself, and to
     // write to the customer.
-    assert.equal(await checkUnclearFee(booking.ref, later(9)), 'unknown');
+    assert.equal((await checkUnclearFee(booking.ref, later(9))).fee, 'unknown');
     assert.deepEqual([stripe.asked, await kinds()], [[], ['card_saved', 'cancel']]);
 
     // Two people press it at once: the other one writes it down while Stripe
@@ -597,7 +597,7 @@ test('looking does not get ahead of a cancellation that is still running', async
       await addBookingChange({ bookingRef: booking.ref, kind: 'fee_charged', by: 'owner', feeCents: 6250, stripeRef: 'pi_late' });
       return toStripe(...args);
     }) as typeof fetch;
-    assert.equal(await checkUnclearFee(booking.ref, later(11)), 'settled');
+    assert.equal((await checkUnclearFee(booking.ref, later(11))).fee, 'settled');
   });
   assert.deepEqual(await kinds(), ['card_saved', 'cancel', 'fee_charged']);
 });
@@ -617,15 +617,37 @@ test('without a card a fee in doubt can be settled too: by its invoice, or by th
       await addBookingChange({ bookingRef: booking.ref, kind: 'fee_drafted', by: 'system', feeCents: 6250, stripeRef: 'in_fee' });
     }
     await withStripe(stripe, async () => {
-      assert.equal(await checkUnclearFee(booking.ref, later(9)), 'unknown', name);
+      assert.equal((await checkUnclearFee(booking.ref, later(9))).fee, 'unknown', name);
       assert.deepEqual(stripe.asked, [], name);
-      assert.equal(await checkUnclearFee(booking.ref, later(11)), said, name);
+      assert.equal((await checkUnclearFee(booking.ref, later(11))).fee, said, name);
     });
     assert.deepEqual(stripe.asked, invoice ? ['GET /invoices/in_fee'] : [], name);
     const fee = feeState(await changesFor(booking.ref));
     assert.equal(fee?.state, state, name);
     // The customer's page and email link to it.
     if (state === 'invoiced') assert.equal(fee?.change.detail, 'https://pay.stripe.com/i/in_fee');
+  }
+});
+
+test('without Stripe, a cancellation that stopped halfway leaves a fee to collect, not one in doubt for ever', async () => {
+  const booking = await bookSigned(5);
+  await halfway(booking.ref);
+  assert.equal((await checkUnclearFee(booking.ref, later(9))).fee, 'unknown', 'it may still be running');
+  assert.equal((await checkUnclearFee(booking.ref, later(11))).fee, 'owed');
+  assert.equal(feeState(await changesFor(booking.ref))?.state, 'owed');
+
+  // Any sign that Stripe was there then, and only Stripe can say.
+  const saved = await lateWithCard();
+  await halfway(saved.ref);
+  const drafted = await bookSigned(5);
+  await halfway(drafted.ref);
+  await addBookingChange({ bookingRef: drafted.ref, kind: 'fee_drafted', by: 'system', feeCents: 6250, stripeRef: 'in_fee' });
+  const lost = await bookSigned(5);
+  await halfway(lost.ref);
+  await addBookingChange({ bookingRef: lost.ref, kind: 'fee_unclear', by: 'system', feeCents: 6250, stripeCustomer: 'cus_card' });
+  for (const { ref } of [saved, drafted, lost]) {
+    assert.equal((await checkUnclearFee(ref, later(11))).fee, 'unknown');
+    assert.equal(feeState(await changesFor(ref))?.state, 'unclear');
   }
 });
 

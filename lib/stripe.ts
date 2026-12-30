@@ -71,16 +71,25 @@ async function stripe(path: string, params: Record<string, string>, idempotencyK
  * answer: one of its own, or "add a business name first" after the owner has
  * added it. A retry gets that old error back, and «Mandar la factura» would
  * fail until tomorrow. It marks a repeated answer with a header, so then the
- * request goes again under another key. The caller has just read what the
- * invoice is, so whatever the failed request did do is not done again. By the
- * minute: a double click is still one request.
+ * request goes again under another key. By the minute: a double click is still
+ * one request.
+ *
+ * `done` says whether the one that failed did it all the same, where doing it
+ * twice matters. What the caller read before is not enough: two requests at
+ * once both read the invoice before either put the line on it.
  *
  * Never for money that moves on its own — a charge, a payout: there a new key
  * is a second payment.
  */
-async function invoiceStep(path: string, params: Record<string, string>, idempotencyKey: string): Promise<any> {
+async function invoiceStep(
+  path: string,
+  params: Record<string, string>,
+  idempotencyKey: string,
+  done?: () => Promise<boolean>,
+): Promise<any> {
   const res = await post(path, params, idempotencyKey);
   if (res.ok || res.headers.get('idempotent-replayed') !== 'true') return read(path, res);
+  if (await done?.()) return null;
   return read(path, await post(path, params, `${idempotencyKey}_${Math.floor(Date.now() / 60_000)}`));
 }
 
@@ -196,6 +205,7 @@ export async function completeInvoice(job: Pick<InvoiceJob, 'cents' | 'line'>, f
           description: job.line,
         },
         `line_${from.id}`,
+        async () => ((await readInvoice(from.id))?.totalCents ?? 0) > 0,
       );
     }
     const finalized = await invoiceStep(`/invoices/${from.id}/finalize`, {}, `finalize_${from.id}`);

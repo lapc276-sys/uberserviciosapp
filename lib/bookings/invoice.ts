@@ -84,7 +84,9 @@ export async function invoiceAfterService(b: BookingRecord): Promise<AfterServic
         // Voided, or out at $0. Or from before 23 dec, which is to say without
         // a `kind`: for the full price whatever the promo, and never emailed,
         // though its record says SENT. Taken back, and another one made below —
-        // unless the customer has paid it.
+        // unless the customer has paid it. The record goes first: if Stripe
+        // fails halfway, the panel has to go on offering to try again.
+        if (!paid) await createInvoice({ ref: b.ref, amount: total, stripeId: made.id, status: 'DRAFT' });
         if (paid || (await withdrawInvoice(made.id)) === 'paid') {
           await createInvoice({ ref: b.ref, amount: total, stripeId: made.id, status: 'PAID' });
           return { status: 'paid' };

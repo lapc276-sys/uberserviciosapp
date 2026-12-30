@@ -73,7 +73,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ ref: s
     if (!(await settleBookingInvoice(ref))) return NextResponse.json({ error: 'stripe' }, { status: 502 });
   } else if (parsed.data.action === 'check-fee') {
     const { checkUnclearFee } = await import('@/lib/bookings/actions');
-    return NextResponse.json({ ok: true, fee: await checkUnclearFee(ref) });
+    return NextResponse.json({ ok: true, ...(await checkUnclearFee(ref)) });
   } else if (parsed.data.action) {
     // By what the booking is now, and not by the page the owner has open.
     // Cancelled since, its withdrawn offers would open again; claimed since,
